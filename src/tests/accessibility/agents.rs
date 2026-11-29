@@ -785,7 +785,7 @@ fn the_limits_are_rails_that_say_what_they_bound() {
    let nodes = open_agent(&ctx, &mut gui, &zeus, "Wallets");
 
    // The limits live behind their own disclosure; opening it is what a user does to reach them.
-   let limits = button_or_disclosure(&nodes, "How far it may go on its own");
+   let limits = button_or_disclosure(&nodes, "Slippage Settings");
 
    let nodes = render_settings(
       &ctx,
@@ -800,19 +800,17 @@ fn the_limits_are_rails_that_say_what_they_bound() {
       "the price-impact ceiling must still be named: {words:?}"
    );
    assert!(
-      words.iter().any(|text| text.contains("Max shortfall")),
+      words.iter().any(|text| text.contains("Max transfer/fee tax")),
       "and the shortfall one: {words:?}"
    );
 
    // Each rail carries the sentence that explains it, on the control a reader lands on.
    assert!(
-      words.iter().any(|text| text.contains("How much worse a trade may get")),
+      words.iter().any(|text| text.contains("How much of a price impact")),
       "the price-impact rail must say what it bounds: {words:?}"
    );
    assert!(
-      words
-         .iter()
-         .any(|text| text.contains("How much of what the agent promised may fail to arrive")),
+      words.iter().any(|text| text.contains("How much of a transfer/fee tax")),
       "the shortfall rail must say what it bounds: {words:?}"
    );
 
@@ -965,7 +963,7 @@ fn the_limits_keep_what_the_user_moves_them_to() {
    });
 
    let nodes = open_agent(&ctx, &mut gui, &zeus, "Wallets");
-   let limits = button_or_disclosure(&nodes, "How far it may go on its own");
+   let limits = button_or_disclosure(&nodes, "Slippage Settings");
 
    // Open the disclosure. Its contents are measured on this pass and placed on the next, so the
    // answer is thrown away and the next render is the one whose geometry means anything.
@@ -1044,7 +1042,7 @@ fn the_limits_keep_what_the_user_moves_them_to() {
    // column is for.
    let shortfall = nodes
       .iter()
-      .find(|(_, node)| node.role() == Role::Slider && node.label() == Some("Max shortfall"))
+      .find(|(_, node)| node.role() == Role::Slider && node.label() == Some("Max transfer/fee tax"))
       .and_then(|(_, node)| node.bounds())
       .expect("the shortfall rail");
 

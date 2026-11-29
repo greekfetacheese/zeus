@@ -45,12 +45,20 @@ struct Row {
 pub struct WalletGrants {
    /// The wallet the dialog is open on, and the profile it belongs to.
    editing: Option<(Address, super::AgentProfileId)>,
+   /// The dialog's own state: the arm a critical switch's second press waits on, the chain a new
+   /// allowlist entry is picked on, and the address typed into it — per wallet.
+   ///
+   /// It sits here rather than in the dialog's body because that body is rebuilt on every frame: a
+   /// chain picked, an address typed or a switch armed inside it would be made and forgotten in the
+   /// same pass.
+   editor: ProfileEditor,
 }
 
 impl WalletGrants {
    /// Close the dialog, which is what leaving the agent or the window does.
    pub fn close(&mut self) {
       self.editing = None;
+      self.editor.reset();
    }
 
    /// Draw the table, then the dialog when a row asked for it.
@@ -174,6 +182,9 @@ impl WalletGrants {
          });
 
       if let Some(address) = open {
+         // A dialog opens on a wallet nobody has typed into yet: half a token address meant for the
+         // wallet just closed is not the next one's.
+         self.editor.reset();
          self.editing = Some((address, profile.id.clone()));
       }
 
@@ -199,12 +210,14 @@ impl WalletGrants {
       // leaving the previous one's switches on screen.
       if owner != profile.id {
          self.editing = None;
+         self.editor.reset();
 
          return;
       }
 
       let Some(wallet) = wallets.iter().find(|wallet| wallet.address == address) else {
          self.editing = None;
+         self.editor.reset();
 
          return;
       };
@@ -240,9 +253,7 @@ impl WalletGrants {
                .show(ui, |ui| {
                   ui.spacing_mut().item_spacing = vec2(theme.spacing.sm, theme.spacing.sm);
 
-                  let mut editor = ProfileEditor::default();
-
-                  let pass = editor.wallet(profile, wallet, theme, ui);
+                  let pass = self.editor.wallet(profile, wallet, theme, ui);
 
                   if pass.changed {
                      edited.changed = true;
@@ -256,6 +267,7 @@ impl WalletGrants {
 
       if !open {
          self.editing = None;
+         self.editor.reset();
       }
    }
 }

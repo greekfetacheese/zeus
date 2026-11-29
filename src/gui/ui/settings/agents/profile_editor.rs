@@ -18,24 +18,26 @@ use crate::core::agent::{
    capability,
 };
 use crate::gui::ui::common::{describe, q_mark};
-use egui::{Align, CollapsingHeader, FontId, RichText, Ui, vec2};
-use egui_elements::{Button, Checkbox, Label, SecureTextEdit, Theme};
+use egui::{Align, CollapsingHeader, FontId, RichText, Sense, Ui, vec2};
+use egui_elements::{Button, Checkbox, ComboBox, Label, Radio, SecureTextEdit, Theme};
 use std::collections::HashMap;
 use std::str::FromStr;
 use zeus_eth::alloy_primitives::Address;
 use zeus_eth::types::ChainId;
 
 /// What the price-impact ceiling is for, in one sentence a reader can act on.
-const PRICE_IMPACT_TIP: &str = "How much worse a trade may get than the price it was quoted at. \
-A swap that would cost you more than this is refused.";
+const PRICE_IMPACT_TIP: &str = "How much of a price impact the agent should tolerate in a swap. \
+Keep in mind this is different from slippage, for example if the agent tries to trade on a pool with low liquidity and the price impact is higher than this setting then the swap is refused.";
 
 /// What the shortfall ceiling is for.
-const SHORTFALL_TIP: &str = "How much of what the agent promised may fail to arrive. A swap, send or \
-bridge that delivers less than this is refused.";
+const TRANSFER_FEE_TAX_TIP: &str =
+   "How much of a transfer/fee tax the agent should tolerate in a transaction.
+This applies to the folowing actions: Send, Shield/Unshield and Bridge.";
 
 /// What the two moving sections hold, in words rather than tier numbers.
-const MOVE_TIP: &str = "Sending and trading move money out of this wallet. Delegating lets the agent \
-hand control of this wallet to someone else, and cannot be undone by Zeus.";
+const MOVE_TIP: &str =
+   "Sending and trading move money out of this wallet. Delegating lets the agent
+hand control of this wallet to someone else.";
 
 /// A capability the user asked for once, waiting for the second press.
 ///
@@ -230,38 +232,35 @@ impl ProfileEditor {
 
       ui.add_space(theme.spacing.sm);
 
-      CollapsingHeader::new(
-         RichText::new("How far it may go on its own").size(theme.typography.large),
-      )
-      .id_salt("agent_limits")
-      .show(ui, |ui| {
-         let text = "These apply when the agent acts without asking you first. Turn on Ask before every \
-            action above to see each one before it happens instead.";
-         let label = Label::text(RichText::new(text).size(theme.typography.normal)).wrap();
-         ui.add(label);
+      CollapsingHeader::new(RichText::new("Slippage Settings").size(theme.typography.large))
+         .id_salt("agent_limits")
+         .show(ui, |ui| {
+            let text = "These apply when the agent acts without asking you first.";
+            let label = Label::text(RichText::new(text).size(theme.typography.normal)).wrap();
+            ui.add(label);
 
-         ui.add_space(theme.spacing.sm);
+            ui.add_space(theme.spacing.sm);
 
-         changed |= percent_slider(
-            ui,
-            theme,
-            "Max price impact",
-            PRICE_IMPACT_TIP,
-            &mut profile.max_price_impact_bps,
-            MAX_PRICE_IMPACT_BPS,
-         );
+            changed |= percent_slider(
+               ui,
+               theme,
+               "Max price impact",
+               PRICE_IMPACT_TIP,
+               &mut profile.max_price_impact_bps,
+               MAX_PRICE_IMPACT_BPS,
+            );
 
-         ui.add_space(theme.spacing.xs);
+            ui.add_space(theme.spacing.xs);
 
-         changed |= percent_slider(
-            ui,
-            theme,
-            "Max shortfall",
-            SHORTFALL_TIP,
-            &mut profile.max_transfer_shortfall_bps,
-            MAX_TRANSFER_SHORTFALL_BPS,
-         );
-      });
+            changed |= percent_slider(
+               ui,
+               theme,
+               "Max transfer/fee tax",
+               TRANSFER_FEE_TAX_TIP,
+               &mut profile.max_transfer_shortfall_bps,
+               MAX_TRANSFER_SHORTFALL_BPS,
+            );
+         });
 
       if changed {
          profile.clamp();
@@ -546,9 +545,14 @@ impl ProfileEditor {
 
          // Every scope says what it belongs to, because three radios named Nothing, Everything and
          // Only these are the same words for tokens and for NFTs.
-         ui.radio_value(&mut picked, 0, "No token");
-         ui.radio_value(&mut picked, 1, "Every token");
-         ui.radio_value(&mut picked, 2, "Only these tokens");
+         let radio = Radio::new(&mut picked, 0, "No token");
+         ui.add(radio);
+
+         let radio = Radio::new(&mut picked, 1, "Every token");
+         ui.add(radio);
+
+         let radio = Radio::new(&mut picked, 2, "Only these tokens");
+         ui.add(radio);
       });
 
       if picked != choice {
@@ -585,9 +589,14 @@ impl ProfileEditor {
       ui.horizontal(|ui| {
          ui.add(Label::text(RichText::new("NFTs").size(theme.typography.normal)).wrap());
 
-         ui.radio_value(&mut picked, 0, "No NFT");
-         ui.radio_value(&mut picked, 1, "Every NFT");
-         ui.radio_value(&mut picked, 2, "Only these collections");
+         let radio = Radio::new(&mut picked, 0, "No NFT");
+         ui.add(radio);
+
+         let radio = Radio::new(&mut picked, 1, "Every NFT");
+         ui.add(radio);
+
+         let radio = Radio::new(&mut picked, 2, "Only these collections");
+         ui.add(radio);
       });
 
       if picked != choice {
@@ -955,13 +964,28 @@ fn from_nft_choice(choice: u8, stored: &NftScope) -> NftScope {
 
 /// A chain picker: the chains Zeus supports, by name.
 fn chain_picker(ui: &mut Ui, salt: (&'static str, Address), chain: &mut u64) {
-   egui::ComboBox::from_id_salt(salt)
-      .selected_text(chain_name(*chain))
-      .show_ui(ui, |ui| {
-         for supported in ChainId::supported_chains() {
-            ui.selectable_value(chain, supported.id(), supported.name());
+   let chain_name = chain_name(*chain);
+   let text = RichText::new(chain_name);
+   let label = Label::text(text)
+      .interactive(true)
+      .sense(Sense::click())
+      .fill_width(true)
+      .expand(Some(6.0));
+
+   ComboBox::new(salt, label).width(200.0).show_ui(ui, |ui| {
+      for supported in ChainId::supported_chains() {
+         let text = RichText::new(supported.name());
+         let label = Label::text(text)
+            .interactive(true)
+            .sense(Sense::click())
+            .fill_width(true)
+            .expand(Some(6.0));
+
+         if ui.add(label).clicked() {
+            *chain = supported.id();
          }
-      });
+      }
+   });
 }
 
 fn chain_name(chain: u64) -> String {
