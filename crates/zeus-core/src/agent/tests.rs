@@ -2007,7 +2007,10 @@ async fn a_completed_action_records_what_its_simulation_read() {
       .detail
       .clone()
       .expect("the record says what happened");
-   assert!(detail.starts_with("Agent sent "), "{detail}");
+   assert!(
+      detail.starts_with(&format!("{} sent ", profile.label)),
+      "the record names who acted: {detail}"
+   );
    assert!(detail.ends_with("price impact 0.29%"), "{detail}");
 }
 
@@ -2077,7 +2080,10 @@ async fn a_completed_action_is_recorded_and_said_out_loud() {
    assert_eq!(tail[0].client_info.as_deref(), Some("tests"));
 
    let detail = tail[0].detail.clone().expect("the record says what happened");
-   assert!(detail.starts_with("Agent sent "), "{detail}");
+   assert!(
+      detail.starts_with(&format!("{} sent ", profile.label)),
+      "the record names who acted: {detail}"
+   );
 
    assert!(
       announcements().iter().any(|line| line == &detail),

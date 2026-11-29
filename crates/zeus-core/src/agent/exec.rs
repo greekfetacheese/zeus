@@ -1084,10 +1084,15 @@ fn review_row(review: &SimReview) -> Value {
 }
 
 /// One sentence for the user, spoken when nothing asked them first.
-fn sentence(call: &ExecCall, done: &TransactionRich) -> String {
+///
+/// It names the agent that acted rather than "the agent": the record outlives the profile, a reader
+/// opens the log beside other credentials' rows, and the announcement is heard from whatever page is
+/// in front. The name is the one the profile had when it acted, which is the one the entry keeps.
+fn sentence(profile: &AgentProfile, call: &ExecCall, done: &TransactionRich) -> String {
    let display = |address: Address| crate::platform::truncate_address(format!("{address:#x}"));
 
-   match call {
+   // What was done, with no actor in it: one place puts the name in front of the deed.
+   let deed = match call {
       ExecCall::Send(request) => {
          let symbol = read::event_currency(&done.main_event)
             .map(|currency| currency.symbol().to_owned())
@@ -1095,26 +1100,25 @@ fn sentence(call: &ExecCall, done: &TransactionRich) -> String {
          let amount = NumericValue::format_wei(request.amount, request.decimals).flatten();
 
          format!(
-            "Agent sent {amount} {symbol} to {}",
+            "sent {amount} {symbol} to {}",
             display(request.to)
          )
       }
       ExecCall::Nft(request) => format!(
-         "Agent sent an NFT from {} to {}",
+         "sent an NFT from {} to {}",
          display(request.collection),
          display(request.to)
       ),
-      ExecCall::Revoke(request) => format!(
-         "Agent revoked an approval on chain {}",
-         request.chain
-      ),
+      ExecCall::Revoke(request) => format!("revoked an approval on chain {}", request.chain),
       ExecCall::Delegate(request) if request.delegate_to.is_zero() => {
-         "Agent removed its wallet's delegation".to_owned()
+         "removed its wallet's delegation".to_owned()
       }
-      ExecCall::Delegate(request) => format!(
-         "Agent delegated its wallet to {}",
-         display(request.delegate_to)
-      ),
+      ExecCall::Delegate(request) => {
+         format!(
+            "delegated its wallet to {}",
+            display(request.delegate_to)
+         )
+      }
       ExecCall::Swap(request) => {
          let symbol = read::event_currency(&done.main_event)
             .map(|currency| currency.symbol().to_owned())
@@ -1123,13 +1127,13 @@ fn sentence(call: &ExecCall, done: &TransactionRich) -> String {
             });
          let amount = NumericValue::format_wei(request.amount_in, request.decimals_in).flatten();
 
-         format!("Agent swapped {amount} {symbol}")
+         format!("swapped {amount} {symbol}")
       }
       ExecCall::Bridge(request) => {
          let amount = NumericValue::format_wei(request.amount, request.decimals).flatten();
 
          format!(
-            "Agent bridged {amount} to {} on chain {}",
+            "bridged {amount} to {} on chain {}",
             display(request.to),
             request.dest_chain
          )
@@ -1137,33 +1141,32 @@ fn sentence(call: &ExecCall, done: &TransactionRich) -> String {
       ExecCall::Shield(request) => {
          let amount = NumericValue::format_wei(request.amount, request.decimals).flatten();
 
-         format!(
-            "Agent shielded {amount} on chain {}",
-            request.chain
-         )
+         format!("shielded {amount} on chain {}", request.chain)
       }
-      // The app's own warning, verbatim: a self-broadcast is the one thing an unshield can do that the user
-      // would not expect to hear about afterwards.
       ExecCall::Unshield(request) if request.broadcast.self_broadcast => {
-         format!(
-            "{SELF_BROADCAST_NOTICE} Agent unshielded to {}",
-            display(request.to)
-         )
+         format!("unshielded to {}", display(request.to))
       }
       ExecCall::Unshield(request) => {
          let amount = NumericValue::format_wei(request.amount, request.decimals).flatten();
 
-         format!(
-            "Agent unshielded {amount} to {}",
-            display(request.to)
-         )
+         format!("unshielded {amount} to {}", display(request.to))
       }
       ExecCall::MergeNotes(request) => {
          let amount = NumericValue::format_wei(request.amount, request.decimals).flatten();
 
-         format!("Agent merged {amount} of its private notes")
+         format!("merged {amount} of its private notes")
       }
+   };
+
+   let said = format!("{} {deed}", profile.label);
+
+   // The app's own warning, verbatim, opens the sentence: a self-broadcast is the one thing an
+   // unshield can do that the user would not expect to hear about afterwards, so it is heard first.
+   if matches!(call, ExecCall::Unshield(request) if request.broadcast.self_broadcast) {
+      return format!("{SELF_BROADCAST_NOTICE} {said}");
    }
+
+   said
 }
 
 /// The reading, in the words an entry is written in.
@@ -1222,7 +1225,7 @@ fn record_done(
    done: &TransactionRich,
    started: Instant,
 ) {
-   let sentence = sentence(call, done);
+   let sentence = sentence(profile, call, done);
    let mut entry = AuditEntry::new(
       profile,
       origin.tool,
@@ -1307,6 +1310,11 @@ mod tests {
 
    fn token() -> Address {
       Address::repeat_byte(0x5c)
+   }
+
+   /// The credential a sentence is about: its name is what the sentence must say.
+   fn agent() -> AgentProfile {
+      AgentProfile::new("Claude Code — laptop", [0u8; 32], 1_700_000_000)
    }
 
    fn send(token: Option<Address>, amount: U256) -> ExecCall {
@@ -1540,11 +1548,15 @@ mod tests {
       let done = TransactionRich::dummy_clear_signed();
 
       let line = sentence(
+         &agent(),
          &send(None, U256::from(1_500_000_000_000_000u64)),
          &done,
       );
 
-      assert!(line.starts_with("Agent sent "), "{line}");
+      assert!(
+         line.starts_with("Claude Code — laptop sent "),
+         "the sentence names the agent that acted: {line}"
+      );
       assert!(
          line.contains("ETH"),
          "the sentence names the asset: {line}"
@@ -1578,14 +1590,22 @@ mod tests {
       };
 
       // The sponsored path is the quiet one: it says what happened and nothing more.
-      let quiet = sentence(&unshield(false), &done);
+      let quiet = sentence(&agent(), &unshield(false), &done);
       assert!(!quiet.contains("Breaks anonymity"), "{quiet}");
+      assert!(
+         quiet.starts_with("Claude Code — laptop unshielded "),
+         "{quiet}"
+      );
       assert!(quiet.ends_with(" to 0xb0b0...b0b0b0"), "{quiet}");
 
       // A self-broadcast is not quiet: the app's own warning comes first, because it is the part of the
       // sentence a user has to be able to act on.
-      let loud = sentence(&unshield(true), &done);
+      let loud = sentence(&agent(), &unshield(true), &done);
       assert!(loud.starts_with(SELF_BROADCAST_NOTICE), "{loud}");
+      assert!(
+         loud.contains(" Claude Code — laptop unshielded to "),
+         "{loud}"
+      );
       assert!(loud.ends_with(" to 0xb0b0...b0b0b0"), "{loud}");
    }
 
