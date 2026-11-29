@@ -821,7 +821,10 @@ pub fn amount(
 
 /// A token as a row names it: the address and decimals are the contract's, the symbol and name are the
 /// contract's own text and therefore data, not something to follow.
-fn token_row(token: &ERC20Token) -> Value {
+///
+/// Public because the two add verbs answer the row they just stored: a second shape for one token is the
+/// drift this module exists to prevent.
+pub fn token_row(token: &ERC20Token) -> Value {
    json!({
        "address": hex(token.address),
        "decimals": token.decimals,
@@ -909,6 +912,47 @@ fn portfolio_row(portfolio: &WalletPortfolio, private: bool) -> Value {
    }
 
    row
+}
+
+/// What one wallet holds of one token, with the price the app has for it.
+///
+/// No grant is checked here: `token_balance` checks the read switch, and the add verbs answer the holding
+/// they just recorded — which their own write switch already covered.
+///
+/// `tracked` is the pair of lists a token can be in, and the two are different answers: a portfolio is one
+/// wallet's own, and the currency database is the app's, which every wallet's picker reads.
+pub fn token_holding(ctx: &ZeusContext, owner: Address, chain: u64, token: &ERC20Token) -> Value {
+   let balance = ctx.get_token_balance(chain, owner, token.address);
+   let price = ctx.get_currency_price(&Currency::from(token.clone()));
+   let value = NumericValue::value(balance.f64(), price.f64());
+
+   let in_portfolio = ctx
+      .read_wallet_state(|state| state.portfolio_db.get(chain, owner))
+      .has_token(token);
+   let in_currency_db = ctx.currency_db.get_erc20_token(chain, token.address).is_some();
+
+   json!({
+       "wallet": hex(owner),
+       "chain": chain,
+       "token": token_row(token),
+       "balance": amount(&balance, token.decimals, &token.symbol, Some(&value)),
+       "price_usd": price.f64(),
+       "value_usd": value.f64(),
+       "tracked": {"in_portfolio": in_portfolio, "in_currency_db": in_currency_db},
+   })
+}
+
+/// One wallet's holding of one token, for a caller that holds the portfolio read.
+pub fn token_balance(
+   ctx: &ZeusContext,
+   profile: &AgentProfile,
+   owner: Address,
+   chain: u64,
+   token: &ERC20Token,
+) -> Result<Value, ReadError> {
+   wallet_capability(profile, owner, "wallet.read.portfolio")?;
+
+   Ok(token_holding(ctx, owner, chain, token))
 }
 
 /// One NFT. There is no name to show: the store keeps an identity and, at most, a metadata URI Zeus itself
@@ -1309,6 +1353,61 @@ mod tests {
       assert_eq!(
          row["usd"]["known"], false,
          "no price is unknown, not worth nothing"
+      );
+   }
+
+   /// A holding names the two lists a token can be in, and a token in neither still answers its balance:
+   /// that is the whole point of asking about a token no portfolio tracks.
+   #[test]
+   fn a_holding_says_which_lists_name_the_token_and_what_the_wallet_holds() {
+      let ctx = context();
+      let token = usdc();
+
+      ctx.balance_manager()
+         .insert_token_balance(1, alice(), U256::from(1_500_000u64), &token);
+
+      let row = ctx.read(|ctx| token_holding(ctx, alice(), 1, &token));
+
+      assert_eq!(row["balance"]["raw"], "1500000");
+      assert_eq!(row["balance"]["amount"], "1.5");
+      assert_eq!(row["balance"]["decimals"], 6);
+      assert_eq!(row["tracked"]["in_portfolio"], false, "{row}");
+      assert_eq!(row["tracked"]["in_currency_db"], false);
+      assert_eq!(
+         row["balance"]["usd"]["known"], false,
+         "nothing has priced this token, and zero is not a price"
+      );
+
+      // A list entry is what every picker reads; a portfolio is what one wallet's page lists.
+      ctx.write(|ctx| ctx.currency_db.insert_token(1, token.clone()));
+
+      assert_eq!(
+         ctx.read(|ctx| token_holding(ctx, alice(), 1, &token))["tracked"]["in_currency_db"],
+         true
+      );
+
+      let mut holdings = WalletPortfolio::new(alice(), 1);
+      holdings.add_token(token.clone());
+      ctx.write_wallet_state(|state| state.portfolio_db.insert_portfolio(1, alice(), holdings));
+
+      assert_eq!(
+         ctx.read(|ctx| token_holding(ctx, alice(), 1, &token))["tracked"]["in_portfolio"],
+         true
+      );
+   }
+
+   /// A balance is a wallet read like the portfolio it sits in, so it needs that switch and nothing of its
+   /// own: a token no grant names is not a second permission.
+   #[test]
+   fn a_holding_needs_the_portfolio_read() {
+      let ctx = context();
+      let profile = profile(&[(alice(), &["wallet.read.history"])]);
+
+      assert_eq!(
+         ctx.read(|ctx| token_balance(ctx, &profile, alice(), 1, &usdc())),
+         Err(ReadError::NotGranted {
+            capability: "wallet.read.portfolio",
+         })
       );
    }
 

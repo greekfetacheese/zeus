@@ -400,6 +400,15 @@ impl BalanceManagerHandle {
       })
    }
 
+   /// Whether this token's balance has ever been answered.
+   ///
+   /// [`Self::get_token_balance`] reads an absent entry as zero, which for a row the app draws is the same
+   /// thing but for an agent's answer is not: "the chain said none" and "no node said anything" are two
+   /// different sentences, and only this tells them apart.
+   pub fn has_token_balance(&self, chain: u64, owner: Address, token: Address) -> bool {
+      self.read(|manager| manager.token_balances.contains_key(&(chain, owner, token)))
+   }
+
    pub fn insert_eth_balance(
       &self,
       chain: u64,

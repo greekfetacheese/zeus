@@ -16,6 +16,7 @@ pub mod read;
 pub mod settings;
 pub mod store;
 pub mod token;
+pub mod tokens;
 
 #[cfg(test)]
 mod tests;

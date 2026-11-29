@@ -24,6 +24,7 @@ pub mod portfolio;
 pub mod railgun;
 pub mod settings;
 pub mod swap;
+pub mod tokens;
 pub mod tx;
 pub mod wallet;
 
@@ -170,6 +171,7 @@ pub const TOOLS: &[ToolSpec] = &[
    contacts::ADD,
    contacts::LIST,
    contacts::REMOVE,
+   tokens::ADD,
    dapps::DISCONNECT,
    dapps::LIST,
    data::EXPORT,
@@ -180,6 +182,7 @@ pub const TOOLS: &[ToolSpec] = &[
    networks::SET_RPC,
    pools::ADD,
    pools::LIST,
+   portfolio::ADD,
    portfolio::GET,
    swap::QUOTE,
    railgun::MERGE_NOTES,
@@ -190,6 +193,7 @@ pub const TOOLS: &[ToolSpec] = &[
    settings::GET,
    settings::LIST,
    settings::SET,
+   tokens::BALANCE,
    bridge::BRIDGE,
    tx::GET,
    tx::HISTORY,

@@ -456,6 +456,7 @@ pub const CAPABILITIES: &[Capability] = &[
       PrivacyBadge::Reveals,
    ),
    wallet("wallet.read.names", RiskTier::Read),
+   wallet("wallet.write.portfolio", RiskTier::Low),
    wallet("wallet.write.approvals_revoke", RiskTier::Money),
    wallet("wallet.write.send", RiskTier::Money),
    wallet("wallet.write.nft_send", RiskTier::Money),
@@ -487,6 +488,9 @@ pub const CAPABILITIES: &[Capability] = &[
    global("settings.data.write", RiskTier::Critical),
    global("settings.pools.read", RiskTier::Read),
    global("settings.pools.write", RiskTier::Money),
+   // The token list every wallet's picker reads. It is not a settings screen — the token picker writes it
+   // as much as an agent does — so it is named for what it holds rather than for a page.
+   global("settings.currencies.write", RiskTier::Low),
    global("settings.bridge.read", RiskTier::Read),
    global("settings.bridge.write", RiskTier::Low),
    global("settings.unshield.read", RiskTier::Read),

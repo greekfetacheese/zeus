@@ -47,11 +47,13 @@ needs, and the meaning of every refusal code; `zeus_status` says what the callin
 
 - **Reads**: the wallet list, one wallet, its portfolio, private balances, transaction history,
   approvals, delegation, contacts, networks, pools, connected dapps, the settings screens, a swap
-  quote — and `agent_activity`, which answers what this credential has done lately.
+  quote, the balance of any token — tracked or not — and `agent_activity`, which answers what this
+  credential has done lately.
 - **Writes**: sending a coin or token, sending an NFT, revoking an approval, delegating and
   undelegating, swapping, bridging, shielding, unshielding, merging private notes, adding a pool,
-  adding or removing a contact, disconnecting a dapp, changing an endpoint, writing a settings
-  screen, exporting data, deriving or importing a wallet.
+  adding a token to a portfolio (which files the app's own list entry too) or to the token list
+  alone, adding or removing a contact, disconnecting a dapp, changing an endpoint, writing a
+  settings screen, exporting data, deriving or importing a wallet.
 
 A **write that moves money** runs the app's own screens:
 the grant's allowlist, the recipient screen, the wallet lock, the app's confirmation window when the

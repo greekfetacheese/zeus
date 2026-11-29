@@ -1404,6 +1404,7 @@ async fn the_read_surface_is_scoped_to_the_grant() {
          "settings_get",
          "settings_list",
          "settings_set",
+         "token_balance",
          "tx_get",
          "tx_history",
          "wallet_get",
@@ -1439,12 +1440,28 @@ async fn every_read_tool_answers_for_a_granted_profile() {
       ctx.delegated_wallets.last_check.insert((1, address), u64::MAX);
    });
 
+   // A token the list already carries, so the balance read needs no node: this fixture has none.
+   let token = ERC20Token::from_components(
+      1,
+      Address::repeat_byte(0x5c),
+      "USDC",
+      "USD Coin",
+      6,
+      U256::from(1_000_000_000_000u64),
+   );
+
+   fixture.ctx.write(|ctx| ctx.currency_db.insert_token(1, token.clone()));
+
    let hash = format!("{:#x}", TxHash::repeat_byte(9));
 
    let calls: Vec<(&str, Value)> = vec![
       ("wallet_list", json!({})),
       ("wallet_get", json!({"wallet": WALLET})),
       ("portfolio_get", json!({"wallet": WALLET})),
+      (
+         "token_balance",
+         json!({"wallet": WALLET, "chain": 1, "token": format!("{:#x}", token.address)}),
+      ),
       (
          "tx_history",
          json!({"wallet": WALLET, "chain": 1}),
@@ -1583,6 +1600,260 @@ async fn a_read_tool_without_its_capability_names_the_switch() {
       message.contains("wallet.read.portfolio"),
       "{message}"
    );
+}
+
+#[tokio::test]
+async fn a_token_no_portfolio_tracks_still_answers_its_balance() {
+   let fixture = Fixture::with(READ_CAPS, READ_SCREENS);
+   let owner: Address = WALLET.parse().expect("the fixture's address");
+
+   let token = ERC20Token::from_components(
+      1,
+      Address::repeat_byte(0x5c),
+      "USDC",
+      "USD Coin",
+      6,
+      U256::from(1_500_000u64),
+   );
+
+   // The list carries the token, so describing it costs no node; the portfolio does not carry it, and the
+   // balance is already known — which is exactly the case this tool exists for.
+   fixture.ctx.write(|ctx| ctx.currency_db.insert_token(1, token.clone()));
+
+   fixture
+      .ctx
+      .balance_manager()
+      .insert_token_balance(1, owner, U256::from(1_500_000u64), &token);
+
+   let reply = call_tool(
+      &fixture,
+      "token_balance",
+      json!({"wallet": WALLET, "chain": 1, "token": format!("{:#x}", token.address)}),
+   )
+   .await;
+
+   assert_eq!(
+      reply.body.pointer("/result/isError"),
+      None,
+      "{}",
+      reply.body
+   );
+
+   let answer = data(&reply);
+
+   assert_eq!(answer["balance"]["raw"], "1500000");
+   assert_eq!(answer["balance"]["amount"], "1.5");
+   assert_eq!(answer["balance"]["decimals"], 6);
+   assert_eq!(
+      answer["token"]["address"],
+      format!("{:#x}", token.address)
+   );
+   assert_eq!(
+      answer["tracked"]["in_portfolio"], false,
+      "{answer}"
+   );
+   assert_eq!(answer["tracked"]["in_currency_db"], true);
+   assert_eq!(
+      answer["balance"]["usd"]["known"], false,
+      "no pool prices this token, and zero is not a price"
+   );
+
+   assert_eq!(
+      reply.body.pointer("/result/structuredContent/warnings"),
+      Some(&json!([])),
+      "the balance was known, so nothing has to be warned about"
+   );
+
+   // An address no node can describe is refused rather than answered as a zero balance.
+   let refused = call_tool(
+      &fixture,
+      "token_balance",
+      json!({"wallet": WALLET, "chain": 1, "token": "0x00000000000000000000000000000000000000cc"}),
+   )
+   .await;
+
+   assert_eq!(
+      error_code(&refused),
+      Some("NETWORK"),
+      "{}",
+      refused.body
+   );
+}
+
+#[tokio::test]
+async fn a_token_is_added_to_a_portfolio_and_to_the_list_it_is_read_through() {
+   let fixture = Fixture::with(&["wallet.write.portfolio"], &[]);
+   fixture.with_wallet_state_key();
+
+   let owner: Address = WALLET.parse().expect("the fixture's address");
+
+   let token = ERC20Token::from_components(
+      1,
+      Address::repeat_byte(0x5c),
+      "USDC",
+      "USD Coin",
+      6,
+      U256::from(1_000_000_000_000u64),
+   );
+
+   // The list already carries the token, so the add needs no node; the portfolio does not.
+   fixture.ctx.write(|ctx| ctx.currency_db.insert_token(1, token.clone()));
+
+   let reply = call_tool(
+      &fixture,
+      "portfolio_add_token",
+      json!({"wallet": WALLET, "chain": 1, "token": format!("{:#x}", token.address)}),
+   )
+   .await;
+
+   assert_eq!(
+      reply.body.pointer("/result/isError"),
+      None,
+      "{}",
+      reply.body
+   );
+
+   let answer = data(&reply);
+
+   assert_eq!(answer["added"], true);
+   assert_eq!(answer["tracked"]["in_portfolio"], true);
+   assert_eq!(answer["tracked"]["in_currency_db"], true);
+   assert!(
+      fixture.ctx.get_portfolio(1, owner).has_token(&token),
+      "the portfolio the app reads back carries the token"
+   );
+
+   // A second call is not a second row, and it says so rather than pretending it added anything.
+   let again = call_tool(
+      &fixture,
+      "portfolio_add_token",
+      json!({"wallet": WALLET, "chain": 1, "token": format!("{:#x}", token.address)}),
+   )
+   .await;
+
+   assert_eq!(data(&again)["added"], false, "{}", again.body);
+   assert_eq!(
+      fixture.ctx.get_portfolio(1, owner).tokens().len(),
+      1
+   );
+
+   // A chain that cannot describe the address stores nothing, in either list.
+   let refused = call_tool(
+      &fixture,
+      "portfolio_add_token",
+      json!({"wallet": WALLET, "chain": 1, "token": "0x00000000000000000000000000000000000000cc"}),
+   )
+   .await;
+
+   assert_eq!(
+      error_code(&refused),
+      Some("NETWORK"),
+      "{}",
+      refused.body
+   );
+   assert_eq!(
+      fixture.ctx.get_portfolio(1, owner).tokens().len(),
+      1
+   );
+}
+
+#[tokio::test]
+async fn a_token_is_added_to_the_list_without_touching_a_wallet() {
+   let fixture = Fixture::with_writes(&[], &[], &["settings.currencies.write"]);
+   fixture.with_wallet_state_key();
+
+   let owner: Address = WALLET.parse().expect("the fixture's address");
+
+   let token = ERC20Token::from_components(
+      1,
+      Address::repeat_byte(0x5c),
+      "USDC",
+      "USD Coin",
+      6,
+      U256::from(1_000_000_000_000u64),
+   );
+
+   fixture.ctx.write(|ctx| ctx.currency_db.insert_token(1, token.clone()));
+
+   let reply = call_tool(
+      &fixture,
+      "currency_add",
+      json!({"chain": 1, "token": format!("{:#x}", token.address)}),
+   )
+   .await;
+
+   assert_eq!(
+      reply.body.pointer("/result/isError"),
+      None,
+      "{}",
+      reply.body
+   );
+
+   let answer = data(&reply);
+
+   assert_eq!(
+      answer["token"]["address"],
+      format!("{:#x}", token.address)
+   );
+   assert_eq!(
+      answer["added"], false,
+      "the list already carried it, so the answer says nothing was added"
+   );
+   assert!(
+      !fixture.ctx.get_portfolio(1, owner).has_token(&token),
+      "the list is not a portfolio: no wallet gained the token"
+   );
+
+   let unknown: Address = "0x00000000000000000000000000000000000000cc".parse().expect("an address");
+
+   let refused = call_tool(
+      &fixture,
+      "currency_add",
+      json!({"chain": 1, "token": format!("{unknown:#x}")}),
+   )
+   .await;
+
+   assert_eq!(
+      error_code(&refused),
+      Some("NETWORK"),
+      "{}",
+      refused.body
+   );
+   assert!(
+      fixture.ctx.read(|ctx| ctx.currency_db.get_erc20_token(1, unknown)).is_none(),
+      "a refusal stores nothing"
+   );
+}
+
+#[tokio::test]
+async fn the_token_tools_are_refused_without_their_own_switch() {
+   let fixture = Fixture::with(&[], &[]);
+   let token = "0x00000000000000000000000000000000000000a1";
+
+   for (name, arguments) in [
+      (
+         "currency_add",
+         json!({"chain": 1, "token": token}),
+      ),
+      (
+         "portfolio_add_token",
+         json!({"wallet": WALLET, "chain": 1, "token": token}),
+      ),
+      (
+         "token_balance",
+         json!({"wallet": WALLET, "chain": 1, "token": token}),
+      ),
+   ] {
+      let reply = call_tool(&fixture, name, arguments).await;
+
+      assert_eq!(
+         reply.body.pointer("/result/isError").and_then(Value::as_bool),
+         Some(true),
+         "{name} answered without its switch: {}",
+         reply.body
+      );
+      assert_eq!(error_code(&reply), Some("NOT_GRANTED"), "{name}");
+   }
 }
 
 #[tokio::test]
