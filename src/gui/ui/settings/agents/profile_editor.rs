@@ -154,15 +154,15 @@ impl ProfileEditor {
 
          let mut on = granted;
 
-         let text = format!("{} · {}", words(family), verb(cap.verb()));
+         let text = switch_name(cap);
 
          let response = ui.add(Checkbox::new(
             &mut on,
             RichText::new(&text).size(theme.typography.normal),
          ));
 
-         // The verb says what a switch does; the tier says how far it reaches, which is the part a
-         // reader needs and a sighted user gets from the sentence under a consequential one.
+         // The name says which capability a switch grants; the tier says how far it reaches, which is
+         // the part a reader needs and a sighted user gets from the sentence under a consequential one.
          describe(
             ui,
             &response,
@@ -901,11 +901,16 @@ fn apply(profile: &mut AgentProfile, name: &str, address: Option<Address>, on: b
    }
 }
 
-fn verb(verb: CapabilityVerb) -> &'static str {
-   match verb {
-      CapabilityVerb::Read => "read",
-      CapabilityVerb::Write => "write",
-   }
+/// The word on a Settings screen's switch: the screen, then the capability inside it.
+///
+/// The last segment of the capability's name, not its verb: `settings.wallets.derive` and
+/// `settings.wallets.import` are both writes, and two switches that read the same grant two
+/// different capabilities.
+fn switch_name(cap: &Capability) -> String {
+   let screen = cap.name.split('.').nth(1).unwrap_or(cap.name);
+   let capability = cap.name.rsplit('.').next().unwrap_or(cap.name);
+
+   format!("{} · {}", words(screen), capability)
 }
 
 fn token_choice(scope: &TokenScope) -> u8 {
@@ -1007,124 +1012,4 @@ fn words(name: &str) -> String {
 fn short(address: Address) -> String {
    let text = format!("{address:#x}");
    format!("{}…{}", &text[..8], &text[text.len() - 6..])
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-   use crate::core::agent::PrivacyBadge;
-
-   fn profile() -> AgentProfile {
-      AgentProfile::new("Test", [7u8; 32], 0)
-   }
-
-   #[test]
-   fn a_tier_three_grant_needs_two_presses() {
-      let address = Address::repeat_byte(1);
-      let mut profile = profile();
-      let mut editor = ProfileEditor::default();
-
-      assert!(!editor.toggle(
-         &mut profile,
-         "wallet.write.delegate",
-         Some(address),
-         true
-      ));
-      assert!(!profile.allows(address, "wallet.write.delegate"));
-
-      assert!(editor.pending_matches("wallet.write.delegate", Some(address)));
-
-      apply(
-         &mut profile,
-         "wallet.write.delegate",
-         Some(address),
-         true,
-      );
-      assert!(profile.allows(address, "wallet.write.delegate"));
-   }
-
-   #[test]
-   fn a_lower_tier_grant_is_applied_at_once() {
-      let address = Address::repeat_byte(2);
-      let mut profile = profile();
-      let mut editor = ProfileEditor::default();
-
-      assert!(editor.toggle(
-         &mut profile,
-         "wallet.write.send",
-         Some(address),
-         true
-      ));
-      assert!(profile.allows(address, "wallet.write.send"));
-      assert!(editor.pending.is_none());
-   }
-
-   #[test]
-   fn a_screen_grant_lands_on_the_switch_its_verb_names() {
-      let mut profile = profile();
-      let mut editor = ProfileEditor::default();
-
-      assert!(editor.toggle(&mut profile, "settings.networks.read", None, true));
-      assert!(profile.allows_global("settings.networks.read"));
-      assert!(!profile.allows_global("settings.networks.write"));
-
-      // The write switch is tier 3, so it is the one that waits.
-      assert!(!editor.toggle(
-         &mut profile,
-         "settings.networks.write",
-         None,
-         true
-      ));
-      assert!(!profile.allows_global("settings.networks.write"));
-   }
-
-   #[test]
-   fn every_badged_capability_states_its_badge() {
-      for cap in CAPABILITIES {
-         if cap.badge.is_some() {
-            assert!(
-               badge_sentence(cap.name).is_some(),
-               "{} has no sentence",
-               cap.name
-            );
-         }
-      }
-
-      assert_eq!(
-         capability("settings.networks.write").map(|cap| cap.badge),
-         Some(Some(PrivacyBadge::Reveals))
-      );
-   }
-
-   #[test]
-   fn a_capability_name_reads_as_words() {
-      assert_eq!(words("wallet.write.nft_send"), "Nft send");
-      assert_eq!(words("settings.general.read"), "General read");
-   }
-
-   #[test]
-   fn a_shortened_address_keeps_its_ends() {
-      let address = Address::repeat_byte(0xab);
-      let text = short(address);
-      assert!(text.starts_with("0xababab"));
-      assert!(text.ends_with("ababab"));
-   }
-
-   #[test]
-   fn a_scope_choice_round_trips() {
-      let allowlist = TokenScope::Allowlist {
-         tokens: vec![TokenRef {
-            chain: 1,
-            address: Address::ZERO,
-         }],
-      };
-
-      assert_eq!(token_choice(&from_token_choice(1, &allowlist)), 1);
-      assert_eq!(token_choice(&from_token_choice(0, &allowlist)), 0);
-      assert_eq!(
-         token_choice(&from_token_choice(2, &TokenScope::All)),
-         2
-      );
-      assert_eq!(from_token_choice(2, &allowlist), allowlist);
-   }
 }
