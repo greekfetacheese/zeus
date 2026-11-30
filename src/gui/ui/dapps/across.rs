@@ -1844,6 +1844,37 @@ pub struct SuggestedFeesResponse {
    pub fill_deadline: String,
 }
 
+/// Across's own refusal, as its fee endpoint states it.
+///
+/// The endpoint answers a bridge it will not price with a 4xx and this body —
+/// `{"type":"AcrossApiError","code":"AMOUNT_TOO_LOW","message":"…"}` — instead of the fee shape. Reading
+/// the status is therefore part of parsing: without it the refusal is deserialised as a fee quote and
+/// the user is told a field is missing, which says nothing about the amount or the route.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcrossApiError {
+   pub code: String,
+   pub message: String,
+}
+
+/// The bridge's refusal, as a type a caller can tell from a transport failure.
+///
+/// A flow that only sees an `anyhow` cannot know whether the bridge declined the request or the request
+/// never arrived, and the two are graded differently: one is the caller's to fix, the other is not.
+#[derive(Debug, Clone)]
+pub struct BridgeRefused(pub AcrossApiError);
+
+impl std::fmt::Display for BridgeRefused {
+   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      write!(
+         f,
+         "Across refused this bridge: {} — {}",
+         self.0.code, self.0.message
+      )
+   }
+}
+
+impl std::error::Error for BridgeRefused {}
+
 pub async fn get_suggested_fees(
    input_token: Address,
    output_token: Address,
@@ -1865,7 +1896,14 @@ pub async fn get_suggested_fees(
       ("amount", amount.to_string()),
    ];
 
-   let raw_response = client.get(url).query(&params).send().await?.text().await?;
+   let raw = client.get(url).query(&params).send().await?.text().await?;
+
+   // The refusal is typed rather than formatted into the message: the code is what a caller can act on —
+   // too low an amount, a route the bridge has not enabled — and the message is its own sentence about it.
+   let raw_response = match serde_json::from_str::<AcrossApiError>(&raw) {
+      Ok(refusal) => return Err(BridgeRefused(refusal).into()),
+      Err(_) => raw,
+   };
 
    let response = serde_json::from_str::<SuggestedFeesResponse>(&raw_response)?;
 

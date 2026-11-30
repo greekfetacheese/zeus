@@ -11,7 +11,9 @@
 use crate::core::agent::exec::{BridgeRequest, ExecError};
 use crate::core::{AgentEnv, TransactionRich, ZeusCtx};
 use crate::gui::SHARED_GUI;
-use crate::gui::ui::dapps::across::{FILL_WAIT_SECS, get_suggested_fees, send_bridge_deposit};
+use crate::gui::ui::dapps::across::{
+   BridgeRefused, FILL_WAIT_SECS, get_suggested_fees, send_bridge_deposit,
+};
 use std::str::FromStr;
 use zeus_eth::abi::protocols::across::{DepositV3Args, encode_deposit_v3};
 use zeus_eth::alloy_primitives::{Address, Bytes, U256};
@@ -71,9 +73,15 @@ pub async fn bridge(
       )
       .await
       .map_err(|error| {
-         ExecError::Failed(format!(
-            "the bridge's fee quote did not answer: {error}"
-         ))
+         // A refusal the bridge stated — too low an amount, a route it has not enabled — is the
+         // caller's to act on, and INTERNAL would send a model looking for a bug in Zeus instead.
+         let message = format!("the bridge's fee quote did not answer: {error}");
+
+         if error.downcast_ref::<BridgeRefused>().is_some() {
+            ExecError::Invalid(message)
+         } else {
+            ExecError::Failed(message)
+         }
       })?;
 
       let fees = &quote.suggested_fees;
