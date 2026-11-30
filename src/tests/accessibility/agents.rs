@@ -532,6 +532,80 @@ fn deleting_an_agent_asks_in_a_dialog_over_the_list() {
    );
 }
 
+/// Undelegate is graded with the writes that change state without moving value.
+///
+/// It used to be graded with the tier that hands a wallet to a contract, which put it behind its own
+/// disclosure and raised the tier-3 question for an action whose whole content is the opposite: the
+/// pipeline only accepts the zero address, so the change hands the account back to its own key.
+///
+/// The tier itself is pinned in zeus-core's catalog test; what this asserts is the page the user
+/// sees — one list of write switches with Undelegate among them, and no tier-3 language left on the
+/// wallet's dialog.
+#[test]
+fn undelegate_reads_as_a_plain_write() {
+   let (ctx, mut gui, zeus) = settings_window();
+
+   let address = Address::repeat_byte(0x11);
+
+   zeus.write(|zeus| {
+      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      profile.wallets.entry(address).or_default().enabled = true;
+      zeus.agent_profiles.insert(profile);
+      zeus.wallet_info_cache.ordered_vec = vec![wallet("Master Wallet", address)];
+   });
+
+   let nodes = open_agent(&ctx, &mut gui, &zeus, "Wallets");
+   let edit = button_named(&nodes, "Edit the grant for Master Wallet");
+
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, edit)],
+   );
+
+   // It is under the writes that change the wallet without moving anything out of it.
+   let words = spoken(&nodes);
+   assert!(
+      words.iter().any(|text| text.contains("Write permissions")),
+      "the section is on the dialog: {words:?}"
+   );
+
+   // The switch is the switch's: it is drawn under the writes, and it carries the sentence the
+   // Low tier gives it rather than the one a handover would.
+   let undelegate = nodes
+      .iter()
+      .find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some("Undelegate"))
+      .map(|(_, node)| node)
+      .unwrap_or_else(|| panic!("no Undelegate switch: {words:?}"));
+
+   assert!(
+      !undelegate.is_selected().unwrap_or_default(),
+      "a delegation change starts ungranted like every other switch"
+   );
+
+   // The sentence a tier-3 grant carries names what the wallet cannot take back; the Low tier's
+   // names a change to what Zeus shows. Undelegate must carry the second.
+   let tips: Vec<&str> = nodes
+      .iter()
+      .filter(|(_, node)| node.role() == Role::Label)
+      .filter_map(|(_, node)| node.description())
+      .collect();
+
+   assert!(
+      !tips.iter().any(|text| text.contains("tier 3")),
+      "no tier-3 sentence is attached to the wallet's switches: {tips:?}"
+   );
+
+   // And the section that used to hold it is gone with it: no wallet switch is graded Critical now,
+   // so the dialog has no "Hands over control" group to put it in.
+   assert!(
+      !words.iter().any(|text| text.contains("Hands over control"))
+         && !words.iter().any(|text| text.contains("tier 3")),
+      "the dialog grades the whole wallet with the two sections a user compares: {words:?}"
+   );
+}
+
 /// A row of agents reads as a column: every row is the same height, and its control sits at the
 /// same x on each of them.
 ///

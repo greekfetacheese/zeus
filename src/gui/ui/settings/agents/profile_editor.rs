@@ -443,21 +443,6 @@ impl ProfileEditor {
                      risky = true;
                   }
 
-                  // Handing the account back to its own key is the one delegation change an agent
-                  // may make — it is a write to the wallet, not a handover of it — so it stands with
-                  // the switches that change something instead of in a section of its own.
-                  if self.capabilities(
-                     profile,
-                     address,
-                     RiskTier::Critical,
-                     "Wallet",
-                     MOVE_TIP,
-                     theme,
-                     ui,
-                  ) {
-                     risky = true;
-                  }
-
                   if self.movable(profile, address, theme, ui) {
                      risky = true;
                   }
@@ -1075,7 +1060,16 @@ fn grant_name(name: &str) -> String {
 
 /// The sentence a capability states: the warning it carries when it has one, and what the switch
 /// covers when it does not.
+///
+/// Undelegate is the one Low-tier switch that changes the chain rather than what Zeus shows, so it
+/// says so instead of borrowing the tier's sentence — a chip that called an EIP-7702 change "what
+/// Zeus shows for this wallet" would be describing something the agent cannot do.
 fn capability_sentence(name: &str, tier: RiskTier) -> &'static str {
+   if name == "wallet.write.delegate" {
+      return "Removes this wallet's EIP-7702 delegation, handing the account back to its own key. \
+              An agent can never delegate it to a contract; that is your own action in Zeus.";
+   }
+
    match badge_sentence(name) {
       Some(sentence) => sentence,
       None => match tier {

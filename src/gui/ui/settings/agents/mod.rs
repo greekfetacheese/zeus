@@ -23,7 +23,7 @@ use crate::gui::ui::common::{q_mark, section_heading};
 use crate::utils::TimeStamp;
 use activity::Activity;
 use connect::ConnectPanel;
-use egui::{Align, FontId, Id, Order, RichText, Ui, vec2};
+use egui::{Align, FontId, Id, Order, RichText, Sense, Ui, vec2};
 use egui_elements::layout::CrossAlign;
 use egui_elements::visuals::ButtonVisuals;
 use egui_elements::{
@@ -63,6 +63,9 @@ const DELETE_DIALOG_WIDTH: f32 = 460.0;
 
 /// The rail's own width: wide enough that a percentage can be aimed at, and the same on both rows.
 const RAIL_WIDTH: f32 = 220.0;
+
+/// The width of the name cell beside a rail, so both rails start at the same x.
+const RAIL_LABEL_WIDTH: f32 = 160.0;
 
 const AGENT_FRAME_WIDTH: f32 = 600.0;
 
@@ -875,9 +878,25 @@ pub(super) fn percent_slider(
    ui.horizontal(|ui| {
       ui.spacing_mut().item_spacing.x = theme.spacing.sm;
 
-      let text = ui.add(Label::text(
-         RichText::new(label).size(theme.typography.normal),
-      ));
+      // The name is a cell of its own, so the two ceilings' rails start at the same x. Left to size
+      // itself, "Max price impact" and "Max transfer/fee tax" are different widths and the second
+      // rail starts a few points right of the first — a bound that "looks almost aligned" is worse
+      // than one that obviously is not, because the eye cannot say which of the two is wrong.
+      //
+      // The cell is allocated at its exact size rather than through `allocate_ui`, which shrinks to
+      // its content and leaves the rail where the label happened to end.
+      let (rect, _) = ui.allocate_exact_size(vec2(RAIL_LABEL_WIDTH, CONTROL), Sense::hover());
+
+      let mut child = ui.new_child(
+         egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(Align::Center)),
+      );
+
+      let text = child.add(
+         Label::text(RichText::new(label).size(theme.typography.normal))
+            .wrap_mode(egui::TextWrapMode::Truncate),
+      );
 
       ui.ctx().accesskit_node_builder(text.id, |node| node.set_hidden());
 

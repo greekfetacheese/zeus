@@ -465,7 +465,11 @@ pub const CAPABILITIES: &[Capability] = &[
    wallet("wallet.write.shield", RiskTier::Money),
    wallet("wallet.write.unshield", RiskTier::Money),
    wallet("wallet.write.notes_merge", RiskTier::Low),
-   wallet("wallet.write.delegate", RiskTier::Critical),
+   // A delegation change is a *removal*: the pipeline only accepts the zero address, so the wallet
+   // hands its account back to its own key and never to a contract. That changes state without
+   // moving value, which is what the Low tier is — the handover it used to be graded for is the app
+   // owner's own action in Zeus, not an agent's.
+   wallet("wallet.write.delegate", RiskTier::Low),
    // Granted per profile.
    global("settings.general.read", RiskTier::Read),
    global("settings.general.write", RiskTier::Low),

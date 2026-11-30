@@ -385,9 +385,11 @@ fn the_capability_catalog_has_unique_names_and_the_documented_axes() {
       capability("wallet.write.send").map(|cap| cap.tier),
       Some(RiskTier::Money)
    );
+   // A delegation change removes a delegation and nothing else, so it is graded with the writes
+   // that change state without moving value — not with the tier that hands a wallet over.
    assert_eq!(
       capability("wallet.write.delegate").map(|cap| cap.tier),
-      Some(RiskTier::Critical)
+      Some(RiskTier::Low)
    );
    assert_eq!(
       capability("wallet.write.send").map(|cap| cap.scope),
