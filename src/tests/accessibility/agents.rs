@@ -512,11 +512,32 @@ fn deleting_an_agent_asks_in_a_dialog_over_the_list() {
       "and says what the press costs: {words:?}"
    );
 
-   // The two answers are buttons in the dialog, and the page behind it is unchanged.
+   // The two answers are buttons in the dialog, on one row and side by side: as a column they read
+   // as a list of two things to do rather than as the two halves of one question.
    let names = button_names(&nodes);
    assert!(
       names.contains(&"Keep agent") && names.contains(&"Delete agent"),
       "both answers are offered: {names:?}"
+   );
+
+   let answer = |name: &str| {
+      nodes
+         .iter()
+         .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+         .and_then(|(_, node)| node.bounds())
+         .unwrap_or_else(|| panic!("no {name:?} button"))
+   };
+
+   let keep = answer("Keep agent");
+   let delete = answer("Delete agent");
+
+   assert!(
+      (keep.y0 - delete.y0).abs() < 1.0,
+      "the two answers share a row: {keep:?} / {delete:?}"
+   );
+   assert!(
+      delete.x0 >= keep.x1,
+      "the safe answer is the left of the pair: {keep:?} / {delete:?}"
    );
    assert!(
       buttons(&nodes) >= rows,

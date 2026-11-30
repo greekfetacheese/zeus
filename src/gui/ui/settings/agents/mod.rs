@@ -25,7 +25,6 @@ use activity::Activity;
 use connect::ConnectPanel;
 use egui::{Align, FontId, Id, Order, RichText, Sense, Ui, vec2};
 use egui_elements::layout::CrossAlign;
-use egui_elements::visuals::ButtonVisuals;
 use egui_elements::{
    Button, Checkbox, Flex, Indicator, IndicatorState, Item, Label, Modal, SecureTextEdit, Slider,
    Tabs, Theme,
@@ -697,26 +696,36 @@ impl AgentsUi {
                CONTROL + 4.0,
             );
 
-            // The safe answer is drawn first — the left half of the pair — so the one a reader lands
-            // on by Tab is the one that keeps the agent.
-            let keep = Button::new(RichText::new("Keep agent").size(theme.typography.normal))
-               .min_size(size)
-               .label_align(Align::Center);
+            // The two answers are one row, so they read as a pair rather than as a list of two. The
+            // safe one is added first — it is the left of the pair, and the one Tab reaches first —
+            // and both keep the theme's own button, because a colour is not what makes a delete
+            // deliberate: the question above it is.
+            Flex::row(ui.auto_id_with("agent_delete_answers"))
+               .gap(theme.spacing.md)
+               .align_items(CrossAlign::Center)
+               .show(ui, |flex| {
+                  flex.item(Item::new(), |ui| {
+                     let keep =
+                        Button::new(RichText::new("Keep agent").size(theme.typography.normal))
+                           .min_size(size)
+                           .label_align(Align::Center);
 
-            if ui.add(keep).clicked() {
-               self.confirm_delete = None;
-            }
+                     if ui.add(keep).clicked() {
+                        self.confirm_delete = None;
+                     }
+                  });
 
-            ui.spacing_mut().item_spacing.y = theme.spacing.sm;
+                  flex.item(Item::new(), |ui| {
+                     let delete =
+                        Button::new(RichText::new("Delete agent").size(theme.typography.normal))
+                           .min_size(size)
+                           .label_align(Align::Center);
 
-            let delete = Button::new(RichText::new("Delete agent").size(theme.typography.normal))
-               .visuals(danger_visuals(theme))
-               .min_size(size)
-               .label_align(Align::Center);
-
-            if ui.add(delete).clicked() {
-               deleted = true;
-            }
+                     if ui.add(delete).clicked() {
+                        deleted = true;
+                     }
+                  });
+               });
          });
 
       if deleted {
@@ -842,27 +851,9 @@ impl AgentsUi {
    }
 }
 
-/// A button's chrome in the error colour, for the one press on a page that cannot be taken back.
+/// A cell of exactly `size`, plotted for its content.
 ///
-/// Not a new visual style: the whole set is derived from the theme's own button chrome, so a theme
-/// that changes the corner radius or the shadow still reaches this button, and the only thing this
-/// function decides is that it is drawn in the colour of a consequence.
-fn danger_visuals(theme: &Theme) -> ButtonVisuals {
-   let visuals = theme.button_visuals();
-   let error = theme.colors.error;
-
-   ButtonVisuals {
-      text: error,
-      border: egui::Stroke::new(1.0, error),
-      border_hover: egui::Stroke::new(1.0, error),
-      border_click: egui::Stroke::new(1.0, error),
-      ..visuals
-   }
-}
-
-/// A cell of exactly `size», plotted for its content.
-///
-/// `Ui::allocate_ui» shrinks to what it draws, so a "column" built with it is only ever as wide as its
+/// `Ui::allocate_ui` shrinks to what it draws, so a "column" built with it is only ever as wide as its
 /// longest label and every row after it starts somewhere else. This reserves the width the caller
 /// asked for, which is what makes two rows' controls line up — a rail under a name, a switch under a
 /// switch.
