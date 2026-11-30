@@ -62,14 +62,10 @@ pub async fn private_transfer(
       Err(e) => return Err(anyhow!("Invalid Railgun Address {}", e)),
    };
 
-   let wallet = ctx.get_current_wallet();
-   if !wallet.can_derive_zk_address() {
-      return Err(anyhow!(
-         "Current wallet cannot derive a Railgun address (imported wallets without seedphrase are not supported)"
-      ));
-   }
-   let seed = wallet.seed()?;
-   let railgun_signer = RailgunSigner::from_seed(&seed, 0, chain.id())?;
+   // The signer is the wallet the flow was asked to move funds from, never whichever wallet the app
+   // happens to have selected: an agent names its wallet, and a page that disagrees with the call would
+   // otherwise sign with a seed the caller never mentioned.
+   let railgun_signer = railgun_signer_for(&ctx, from, chain)?;
 
    SHARED_GUI.write(|gui| {
       gui.loading_window.open("Preparing private transfer…");
@@ -150,6 +146,32 @@ pub async fn private_transfer(
    .await
 }
 
+/// The Railgun signer for the wallet a flow was asked to act for.
+///
+/// One place, because two flows used to reach for `ctx.get_current_wallet()` instead: the wallet the
+/// call names is the wallet that signs, and a call is not a reason to move whichever wallet the app has
+/// selected. An imported wallet without a seed phrase cannot derive one, and that is the refusal the
+/// caller is told about.
+pub(super) fn railgun_signer_for(
+   ctx: &ZeusCtx,
+   from: Address,
+   chain: ChainId,
+) -> Result<RailgunSigner, anyhow::Error> {
+   let wallet = ctx
+      .get_wallet(from)
+      .ok_or_else(|| anyhow!("Wallet {from:#x} is not in this vault"))?;
+
+   if !wallet.can_derive_zk_address() {
+      return Err(anyhow!(
+         "Wallet {from:#x} cannot derive a Railgun address (imported wallets without a seed phrase are not supported)"
+      ));
+   }
+
+   let seed = wallet.seed()?;
+
+   RailgunSigner::from_seed(&seed, 0, chain.id())
+}
+
 /// Private self-transfer that merges small UTXO notes into one larger note.
 ///
 /// Uses [`NoteSelectionMode::SmallestFirst`] so the transfer amount from
@@ -174,15 +196,7 @@ pub async fn private_merge_notes(
       ));
    }
 
-   let wallet = ctx.get_current_wallet();
-   if !wallet.can_derive_zk_address() {
-      return Err(anyhow!(
-         "Current wallet cannot derive a Railgun address (imported wallets without seedphrase are not supported)"
-      ));
-   }
-
-   let seed = wallet.seed()?;
-   let railgun_signer = RailgunSigner::from_seed(&seed, 0, chain.id())?;
+   let railgun_signer = railgun_signer_for(&ctx, from, chain)?;
    let self_zk = railgun_signer.address().clone();
 
    railgun_ready(ctx.clone(), chain).await?;

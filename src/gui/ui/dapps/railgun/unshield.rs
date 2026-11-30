@@ -127,15 +127,9 @@ pub async fn unshield(
    // is generated or anything is simulated.
    ensure_recipient_is_not_contract(ctx.clone(), chain, recipient).await?;
 
-   let wallet = ctx.get_current_wallet();
-   if !wallet.can_derive_zk_address() {
-      return Err(anyhow!(
-         "Current wallet cannot derive a Railgun address (imported wallets without seedphrease are not supported)"
-      ));
-   }
-
-   let seed = wallet.seed()?;
-   let railgun_signer = RailgunSigner::from_seed(&seed, 0, chain.id())?;
+   // The signer is the wallet whose notes are being spent, never whichever wallet the app has
+   // selected: a call names its wallet, and the two disagreeing would spend notes nobody asked about.
+   let railgun_signer = super::transfer::railgun_signer_for(&ctx, from, chain)?;
 
    SHARED_GUI.write(|gui| {
       gui.loading_window.open("Preparing unshield…");
