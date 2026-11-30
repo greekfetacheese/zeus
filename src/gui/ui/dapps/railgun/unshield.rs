@@ -994,6 +994,10 @@ async fn unshield_via_paymaster(
    let policy = RecordPolicy {
       priority_fee: NumericValue::default(),
       diffs: Some((balance_diff, approval_diff)),
+      // An unshield confirms through `confirm_tx` rather than `send_transaction`, so the profile that
+      // authorised it is not stamped for it: the record would name the transaction and not the agent that
+      // asked for it, which is exactly what the history is read for.
+      authorised_by: env.authority.as_ref().map(|authority| authority.profile().clone()),
       ..Default::default()
    };
 
