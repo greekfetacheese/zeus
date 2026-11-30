@@ -573,6 +573,8 @@ pub enum ExecError {
    Invalid(String),
    /// The grant does not carry it: the capability, the wallet or the asset.
    Denied(Denial),
+   /// The recipient has code, so funds sent to it would be lost.
+   ContractRecipient,
    /// The wallet cannot pay what the transaction costs, so nothing was broadcast.
    InsufficientFunds,
    /// This build cannot perform the action at all.
@@ -593,6 +595,7 @@ impl ExecError {
          // A refusal the simulation earned keeps its own code: reported as NOT_GRANTED, a client could
          // not tell a bargain that was refused from a capability that is switched off.
          Self::Denied(denial) => denial.code(),
+         Self::ContractRecipient => "RECIPIENT_IS_CONTRACT",
          Self::InsufficientFunds => "INSUFFICIENT_FUNDS",
          Self::Unavailable => "UNSUPPORTED",
          Self::Failed(_) => "INTERNAL",
@@ -613,6 +616,8 @@ impl fmt::Display for ExecError {
          ),
          Self::Invalid(reason) => f.write_str(reason),
          Self::Denied(denial) => write!(f, "{denial}"),
+         // The flow's own sentence, unchanged: the window, the toast and the dapp server read it.
+         Self::ContractRecipient => f.write_str(crate::tx::send::FUNDS_TO_CONTRACT_MSG),
          Self::InsufficientFunds => f.write_str(
             "the wallet cannot pay this transaction's value and gas, so nothing was sent",
          ),

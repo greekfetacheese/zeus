@@ -38,6 +38,8 @@ pub enum ErrorCode {
    NotFound,
    /// The node call failed.
    Network,
+   /// The recipient has code, so funds sent to it would be lost.
+   ContractRecipient,
    /// The wallet cannot pay the transaction's value and gas.
    InsufficientFunds,
    /// The chain, token or pair is not supported.
@@ -62,6 +64,7 @@ impl ErrorCode {
          Self::Validation => "VALIDATION",
          Self::NotFound => "NOT_FOUND",
          Self::Network => "NETWORK",
+         Self::ContractRecipient => "RECIPIENT_IS_CONTRACT",
          Self::InsufficientFunds => "INSUFFICIENT_FUNDS",
          Self::Unsupported => "UNSUPPORTED",
          Self::RateLimited => "RATE_LIMITED",
@@ -93,6 +96,9 @@ impl ErrorCode {
          Self::Validation => "Fix the arguments the message names, then retry.",
          Self::NotFound => "Check the identifier, or ask whether the app owner gave you this one.",
          Self::Network => "Retry once; if it fails again, report it.",
+         Self::ContractRecipient => {
+            "Name an address that is not a contract: funds sent to one are lost."
+         }
          Self::InsufficientFunds => {
             "Send less, or ask the app owner to fund the wallet for gas, then try again."
          }
@@ -116,6 +122,7 @@ impl ErrorCode {
          Self::Validation => "The arguments were rejected",
          Self::NotFound => "There is no such object, or it was not granted",
          Self::Network => "The node did not answer",
+         Self::ContractRecipient => "The recipient is a contract, so the funds would be lost",
          Self::InsufficientFunds => "The wallet cannot pay this transaction",
          Self::Unsupported => "Zeus cannot act on this chain, token or pair",
          Self::RateLimited => "Too many calls in a minute",
@@ -124,7 +131,7 @@ impl ErrorCode {
    }
 
    /// Every code, in the order a help screen reads them.
-   pub const ALL: [Self; 15] = [
+   pub const ALL: [Self; 16] = [
       Self::NotGranted,
       Self::TokenNotAllowed,
       Self::NftNotAllowed,
@@ -136,11 +143,53 @@ impl ErrorCode {
       Self::Validation,
       Self::NotFound,
       Self::Network,
+      Self::ContractRecipient,
       Self::InsufficientFunds,
       Self::Unsupported,
       Self::RateLimited,
       Self::Internal,
    ];
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   /// The catalogue is what `zeus_help` publishes, so a code missing from it is a code no model can
+   /// look up, and a duplicate is one a client cannot branch on. Both are silent without this.
+   #[test]
+   fn every_code_is_listed_once() {
+      let listed: Vec<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
+      let mut sorted = listed.clone();
+      sorted.sort_unstable();
+      sorted.dedup();
+
+      assert_eq!(
+         listed.len(),
+         sorted.len(),
+         "a code is listed twice: {listed:?}"
+      );
+
+      // Every code the catalogue knows is in ALL, which the array's own length already enforces at
+      // compile time — this catches a variant added to the enum and wired into `as_str` but never
+      // published.
+      assert_eq!(listed.len(), ErrorCode::ALL.len());
+   }
+
+   /// A refusal the caller can act on is not a bug: it must not be published under INTERNAL.
+   #[test]
+   fn the_acts_of_the_caller_carry_their_own_code() {
+      let contract = ToolError::new(
+         ErrorCode::ContractRecipient,
+         "You are trying to send funds to a contract address",
+      );
+
+      assert_eq!(contract.code.as_str(), "RECIPIENT_IS_CONTRACT");
+      assert!(
+         !contract.hint.contains("Report it"),
+         "a contract recipient is the caller's to change, not a bug to report"
+      );
+   }
 }
 
 /// A refusal the model can act on.

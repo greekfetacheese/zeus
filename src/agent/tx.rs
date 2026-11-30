@@ -400,9 +400,9 @@ pub(crate) fn classify(error: anyhow::Error) -> ExecError {
          TxRefusal::NoUi => ExecError::NoUi,
          TxRefusal::Rejected => ExecError::Rejected,
          TxRefusal::Unanswered => ExecError::Unanswered,
-         // The grant allowed it and the flow refused on its own terms, so this is the caller's to
-         // fix — name another recipient — not a bug to report.
-         TxRefusal::ContractRecipient => ExecError::Invalid(error.to_string()),
+         // The grant allowed it and the flow refused on its own terms: the recipient is the caller's
+         // to change, so it keeps a code of its own rather than becoming a validation failure.
+         TxRefusal::ContractRecipient => ExecError::ContractRecipient,
       };
    }
 

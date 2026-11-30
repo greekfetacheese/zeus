@@ -565,6 +565,7 @@ pub fn exec_error(error: ExecError, capability: &str) -> ToolError {
       ExecError::NoUi | ExecError::Unanswered => ErrorCode::UserActionRequired,
       ExecError::Invalid(_) => ErrorCode::Validation,
       ExecError::Denied(denial) => return denial_error(denial, capability),
+      ExecError::ContractRecipient => ErrorCode::ContractRecipient,
       ExecError::InsufficientFunds => ErrorCode::InsufficientFunds,
       ExecError::Unavailable => ErrorCode::Unsupported,
       ExecError::Failed(_) => {
