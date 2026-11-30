@@ -4030,7 +4030,56 @@ async fn a_flow_that_refuses_says_which_kind_of_no_it_was() {
 }
 
 #[tokio::test]
-async fn a_delegation_runs_through_the_port_and_is_recorded() {
+async fn a_delegation_is_removed_through_the_port_and_is_recorded() {
+   let ops = Arc::new(FakeOps::new());
+   let fixture = Fixture::with_port(&["wallet.write.delegate"], &[], &[], ops.clone());
+
+   let reply = call_tool(
+      &fixture,
+      "delegate_set",
+      json!({
+          "wallet": MONEY_WALLET,
+          "chain": 1,
+          "delegate_to": Address::ZERO,
+      }),
+   )
+   .await;
+
+   assert_eq!(
+      reply.body.pointer("/result/isError"),
+      None,
+      "{}",
+      reply.body
+   );
+
+   let asked = ops.delegations();
+   assert_eq!(asked.len(), 1);
+   assert_eq!(asked[0].chain, 1);
+   assert!(
+      asked[0].delegate_to.is_zero(),
+      "handing the account back to its own key is the one delegation change an agent may make"
+   );
+
+   let tail = fixture.ctx.agent_audit().tail(10);
+   let entry = tail.last().expect("a record of the delegation");
+
+   assert_eq!(entry.tool, "delegate_set");
+   assert_eq!(entry.capability, "wallet.write.delegate");
+   assert_eq!(entry.decision, AuditDecision::Allowed);
+   assert!(
+      entry
+         .detail
+         .as_deref()
+         .is_some_and(|detail| detail.ends_with("removed its wallet's delegation")),
+      "the record says what happened: {:?}",
+      entry.detail
+   );
+}
+
+/// A delegation the agent would *create* hands a contract the wallet's account, so it stays the owner's own
+/// action: the tool refuses it before the pipeline, and nothing is asked, built or recorded.
+#[tokio::test]
+async fn a_delegation_an_agent_would_create_is_refused_before_the_flow() {
    let ops = Arc::new(FakeOps::new());
    let fixture = Fixture::with_port(&["wallet.write.delegate"], &[], &[], ops.clone());
 
@@ -4046,26 +4095,23 @@ async fn a_delegation_runs_through_the_port_and_is_recorded() {
    .await;
 
    assert_eq!(
-      reply.body.pointer("/result/isError"),
-      None,
+      error_code(&reply),
+      Some("VALIDATION"),
       "{}",
       reply.body
    );
 
-   let asked = ops.delegations();
-   assert_eq!(asked.len(), 1);
-   assert_eq!(asked[0].chain, 1);
-   assert_eq!(
-      format!("{:#x}", asked[0].delegate_to),
-      MONEY_TOKEN
+   let message = reply
+      .body
+      .pointer("/result/structuredContent/error/message")
+      .and_then(Value::as_str)
+      .unwrap_or_default();
+
+   assert!(message.contains("zero address"), "{message}");
+   assert!(
+      ops.delegations().is_empty(),
+      "the port is never reached for a delegation the grant does not buy"
    );
-
-   let tail = fixture.ctx.agent_audit().tail(10);
-   let entry = tail.last().expect("a record of the delegation");
-
-   assert_eq!(entry.tool, "delegate_set");
-   assert_eq!(entry.capability, "wallet.write.delegate");
-   assert_eq!(entry.decision, AuditDecision::Allowed);
 }
 
 #[tokio::test]
@@ -4079,7 +4125,9 @@ async fn a_delegation_cannot_be_previewed() {
       json!({
           "wallet": MONEY_WALLET,
           "chain": 1,
-          "delegate_to": MONEY_TOKEN,
+          // The removal is the only shape that reaches the preview at all: a delegate the agent would
+          // create is refused as a validation error first, which is not what this test is about.
+          "delegate_to": Address::ZERO,
           "dry_run": true,
       }),
    )

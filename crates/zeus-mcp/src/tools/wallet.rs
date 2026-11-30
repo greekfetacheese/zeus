@@ -61,13 +61,13 @@ pub const GET: ToolSpec = ToolSpec {
 
 pub const DELEGATE_SET: ToolSpec = ToolSpec {
    name: "delegate_set",
-   title: "Delegate a wallet",
-   description: "Give one wallet's account an EIP-7702 delegation, or remove one by delegating to the \
-      zero address. The delegate has to be a deployed contract. A delegation hands that contract control \
-      of the wallet's account, which is why the grant for it is the most dangerous one there is — and why \
-      it cannot be previewed: the authorization it carries is a signature, so dry_run is refused rather \
-      than pretended.",
-   schema: r#"{"type": "object", "properties": {"wallet": {"type": "string", "description": "The wallet to delegate."}, "chain": {"type": "integer", "description": "The chain the delegation is for."}, "delegate_to": {"type": "string", "description": "The contract to delegate to, full and 0x-prefixed. The zero address removes the delegation."}, "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."}, "action_id": {"type": "string", "description": "A client-chosen id. Repeating a call with the same id and arguments replays the first answer instead of sending twice."}}, "required": ["wallet", "chain", "delegate_to"], "additionalProperties": false}"#,
+   title: "Remove a delegation",
+   description: "Remove one wallet's EIP-7702 delegation. Handing the account back to its own key is the \
+      only delegation change an agent may make: delegate_to is the zero address, and any other value is \
+      refused before the flow runs, because delegating a wallet to a contract is the app owner's own \
+      action in Zeus. It cannot be previewed — the authorization it carries is a signature — so dry_run is \
+      refused rather than pretended.",
+   schema: r#"{"type": "object", "properties": {"wallet": {"type": "string", "description": "The wallet whose delegation is removed."}, "chain": {"type": "integer", "description": "The chain the delegation is for."}, "delegate_to": {"type": "string", "enum": ["0x0000000000000000000000000000000000000000"], "description": "The zero address, and the only value accepted: this tool removes a delegation, never creates one."}, "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."}, "action_id": {"type": "string", "description": "A client-chosen id. Repeating a call with the same id and arguments replays the first answer instead of sending twice."}}, "required": ["wallet", "chain", "delegate_to"], "additionalProperties": false}"#,
    annotations: Annotations::DESTRUCTIVE,
    capability: Some("wallet.write.delegate"),
    call: set_delegation,
@@ -135,10 +135,24 @@ fn get(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
 fn set_delegation(call: &Call, arguments: Value) -> ToolFuture<'_> {
    Box::pin(async move {
+      let delegate_to = required_address(&arguments, "delegate_to")?;
+
+      // The grant is "remove a delegation". Refusing a new one here costs nothing: no window is raised for
+      // an action the pipeline would refuse anyway, and the sentence names the address to send instead.
+      if !delegate_to.is_zero() {
+         return Err(ToolError::validation(
+            "delegate_to has to be the zero address: an agent may remove a delegation, never create one",
+         )
+         .with_hint(
+            "Delegating a wallet to a contract is the app owner's own action in Zeus. Send \
+             0x0000000000000000000000000000000000000000 to remove the delegation it has.",
+         ));
+      }
+
       let request = DelegateRequest {
          chain: required_chain(&arguments)?,
          from: wallet_argument(&arguments)?,
-         delegate_to: required_address(&arguments, "delegate_to")?,
+         delegate_to,
          priority: priority_argument(&arguments)?,
       };
       let wanted = ExecCall::Delegate(request);

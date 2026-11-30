@@ -86,13 +86,18 @@ pub struct NftSendRequest {
 
 /// One EIP-7702 delegation change.
 ///
+/// A grant buys exactly one of the two directions: [`execute`] refuses a delegation the agent would
+/// *create*, so `delegate_to` is always the zero address and the change is the wallet handing its account
+/// back to its own key. Handing it to a contract is the app owner's own action in Zeus.
+///
 /// There is no preview of one: the authorization it carries is a signature, so a dry run would be a depth
 /// that believes it measured a transaction it cannot build. A call that asks for one is told that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DelegateRequest {
    pub chain: u64,
    pub from: Address,
-   /// The implementation to delegate to. The zero address removes the delegation.
+   /// The implementation to delegate to. The zero address removes the delegation, and it is the only value
+   /// this pipeline accepts: an agent may remove one, never create one.
    pub delegate_to: Address,
    pub priority: PriorityTier,
 }
@@ -859,6 +864,17 @@ async fn run(
       screen_on(flows, request.dest_chain, request.to).await?;
    }
 
+   // A grant buys the removal of a delegation, never its creation: creating one hands a contract control of
+   // the wallet's account, which is a decision for the owner in Zeus's own delegation screen. The rule
+   // lives here rather than in the tool so that no future caller of the pipeline can reintroduce it.
+   if let ExecCall::Delegate(request) = call
+      && !request.delegate_to.is_zero()
+   {
+      return Err(ExecError::Invalid(
+         "an agent may only remove a delegation: delegate_to has to be the zero address".to_owned(),
+      ));
+   }
+
    let env = AgentEnv::agent(profile.id.clone()).with_priority(call.priority());
 
    match call {
@@ -1110,15 +1126,8 @@ fn sentence(profile: &AgentProfile, call: &ExecCall, done: &TransactionRich) -> 
          display(request.to)
       ),
       ExecCall::Revoke(request) => format!("revoked an approval on chain {}", request.chain),
-      ExecCall::Delegate(request) if request.delegate_to.is_zero() => {
-         "removed its wallet's delegation".to_owned()
-      }
-      ExecCall::Delegate(request) => {
-         format!(
-            "delegated its wallet to {}",
-            display(request.delegate_to)
-         )
-      }
+      // The one delegation change a grant buys, and the only one `execute` lets reach a flow.
+      ExecCall::Delegate(_) => "removed its wallet's delegation".to_owned(),
       ExecCall::Swap(request) => {
          let symbol = read::event_currency(&done.main_event)
             .map(|currency| currency.symbol().to_owned())

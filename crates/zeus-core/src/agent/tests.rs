@@ -3,9 +3,9 @@
 use super::audit::{AUDIT_RING_CAPACITY, AgentAuditLog, AuditDecision, AuditEntry};
 use super::env::AgentEnv;
 use super::exec::{
-   BridgeRequest, Broadcast, ExecCall, ExecError, Origin, QuoteFuture, QuoteRequest, SendRequest,
-   SwapQuote, SwapRequest, TxFlows, TxFuture, UnshieldRequest, WalletLock, execute,
-   overrides_broadcast, preview,
+   BridgeRequest, Broadcast, DelegateRequest, ExecCall, ExecError, Origin, QuoteFuture,
+   QuoteRequest, SendRequest, SwapQuote, SwapRequest, TxFlows, TxFuture, UnshieldRequest,
+   WalletLock, execute, overrides_broadcast, preview,
 };
 use super::intent::{Asset, Intent};
 use super::policy::{Decision, Denial, authorise, precheck};
@@ -1965,6 +1965,65 @@ async fn an_asset_outside_the_allowlist_never_reaches_the_flow() {
       0,
       "the allowlist stops the action before anything is simulated, signed or sent"
    );
+}
+
+/// A grant buys one direction of a delegation change: the wallet hands its account back to its own key.
+/// Creating one hands it to a contract instead, which stays the owner's own action in Zeus.
+#[tokio::test]
+async fn an_agent_may_remove_a_delegation_but_never_create_one() {
+   let flows = RecordingFlows::default();
+
+   let mut profile = sample_profile();
+   profile.mode = ProfileMode::Authorized;
+   profile
+      .wallets
+      .get_mut(&alice())
+      .expect("alice's grant")
+      .caps
+      .insert("wallet.write.delegate".to_owned());
+
+   let create = ExecCall::Delegate(DelegateRequest {
+      chain: 1,
+      from: alice(),
+      delegate_to: bob(),
+      priority: PriorityTier::Normal,
+   });
+
+   let error = execute(
+      unlocked(),
+      &profile,
+      create,
+      &exec_origin(),
+      &flows,
+   )
+   .await
+   .expect_err("a new delegation is the owner's own action");
+
+   assert!(
+      matches!(&error, ExecError::Invalid(message) if message.contains("zero address")),
+      "the pipeline names the address the caller has to send: {error:?}"
+   );
+
+   // The removal is the whole of what the grant buys, so it is the flow's to run — and this test double has
+   // no delegation flow, which is how "the guard let it through" is told from "the guard refused it".
+   let remove = ExecCall::Delegate(DelegateRequest {
+      chain: 1,
+      from: alice(),
+      delegate_to: Address::ZERO,
+      priority: PriorityTier::Normal,
+   });
+
+   let error = execute(
+      unlocked(),
+      &profile,
+      remove,
+      &exec_origin(),
+      &flows,
+   )
+   .await
+   .expect_err("this build's double has no delegation flow");
+
+   assert_eq!(error, ExecError::Unavailable);
 }
 
 /// An autonomous action leaves a record, and the record says what the reading was.
