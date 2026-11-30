@@ -532,6 +532,136 @@ fn deleting_an_agent_asks_in_a_dialog_over_the_list() {
    );
 }
 
+/// Revoking an approval is a write, not a transfer: it clears an allowance someone else holds and
+/// moves nothing out of the wallet, so it is listed with the writes rather than with the money.
+///
+/// The dialog is a column, so where a switch sits is where it is graded: between the section heading
+/// that opens the writes and the disclosure that opens the ones that move value.
+#[test]
+fn approvals_revoke_is_listed_with_the_writes() {
+   let (ctx, mut gui, zeus) = settings_window();
+
+   let address = Address::repeat_byte(0x11);
+
+   zeus.write(|zeus| {
+      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      profile.wallets.entry(address).or_default().enabled = true;
+      zeus.agent_profiles.insert(profile);
+      zeus.wallet_info_cache.ordered_vec = vec![wallet("Master Wallet", address)];
+   });
+
+   let nodes = open_agent(&ctx, &mut gui, &zeus, "Wallets");
+   let edit = button_named(&nodes, "Edit the grant for Master Wallet");
+
+   // The money section stays closed: a switch inside it would not be drawn at all.
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, edit)],
+   );
+
+   let top = |matches: &dyn Fn(&Node) -> bool| -> f32 {
+      nodes
+         .iter()
+         .filter(|(_, node)| matches(node))
+         .filter_map(|(_, node)| node.bounds())
+         .map(|rect| rect.y0 as f32)
+         .next()
+         .unwrap_or_else(|| panic!("the node is drawn: {:?}", role_counts(&nodes)))
+   };
+
+   let writes =
+      top(&|node| node.role() == Role::Label && node.value() == Some("Write permissions"));
+
+   let revoke =
+      top(&|node| node.role() == Role::CheckBox && node.label() == Some("Approvals revoke"));
+
+   let money =
+      top(&|node| node.role() == Role::DisclosureTriangle && node.label() == Some("Moving money"));
+
+   assert!(
+      writes < revoke,
+      "the switch is under the writes' heading: {writes} < {revoke}"
+   );
+   assert!(
+      revoke < money,
+      "and above the section that moves value: {revoke} < {money}"
+   );
+}
+
+/// The two scope questions line up: both answers start at the same x, and the answers are far
+/// enough apart to aim at.
+///
+/// They used to be three radios strung together with the page's own item spacing, which put "Every
+/// token" one word away from "Only these tokens" — three phrases that read as one sentence and one
+/// pointer target that was ambiguous between the last two.
+#[test]
+fn the_token_and_nft_scopes_line_up() {
+   let (ctx, mut gui, zeus) = settings_window();
+
+   let address = Address::repeat_byte(0x11);
+
+   zeus.write(|zeus| {
+      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      profile.wallets.entry(address).or_default().enabled = true;
+      zeus.agent_profiles.insert(profile);
+      zeus.wallet_info_cache.ordered_vec = vec![wallet("Master Wallet", address)];
+   });
+
+   let nodes = open_agent(&ctx, &mut gui, &zeus, "Wallets");
+   let edit = button_named(&nodes, "Edit the grant for Master Wallet");
+
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, edit)],
+   );
+
+   let risky = button_or_disclosure(&nodes, "Moving money");
+
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, risky)],
+   );
+
+   let radio = |name: &str| -> egui::accesskit::Rect {
+      nodes
+         .iter()
+         .find(|(_, node)| node.role() == Role::RadioButton && node.label() == Some(name))
+         .and_then(|(_, node)| node.bounds())
+         .unwrap_or_else(|| panic!("no {name:?} answer: {:?}", role_counts(&nodes)))
+   };
+
+   let none_token = radio("No token");
+   let none_nft = radio("No NFT");
+
+   // Both questions put their first answer on the same x.
+   assert!(
+      (none_token.x0 as f32 - none_nft.x0 as f32).abs() < 0.5,
+      "the two questions' answers start at the same x: {none_token:?} / {none_nft:?}"
+   );
+
+   let every = radio("Every token");
+   let only = radio("Only these tokens");
+
+   // And each answer is further right than the one before, with a gap a pointer can aim at.
+   for (left, right, pair) in [
+      (none_token, every, "No token / Every token"),
+      (every, only, "Every token / Only these tokens"),
+   ] {
+      let gap = right.x0 as f32 - left.x1 as f32;
+
+      assert!(
+         gap >= 8.0,
+         "{pair} are a gap apart, not a word apart: {gap} points"
+      );
+   }
+}
+
 /// Undelegate is graded with the writes that change state without moving value.
 ///
 /// It used to be graded with the tier that hands a wallet to a contract, which put it behind its own

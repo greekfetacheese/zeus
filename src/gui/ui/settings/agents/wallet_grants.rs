@@ -28,16 +28,39 @@ const ROW: f32 = CONTROL + 16.0;
 /// rather than as one run of text.
 const COLUMN_GAP: f32 = 24.0;
 
-/// The dialog's width, and the ceiling its body scrolls under.
+/// The dialog's width.
 ///
 /// Wider than the first cut, because a wallet's dialog is a list of switches whose sentences ride on
 /// chips beside them: at 560 the "Only these collections" row wrapped, and the section a reader was
 /// comparing against the one above it moved as the words did.
 const MODAL_WIDTH: f32 = 720.0;
 
-/// The body's ceiling. The dialog is a fraction of the window it is drawn on, so a laptop screen and a
-/// large one both get a body that scrolls rather than a dialog taller than the screen.
-const MODAL_BODY_HEIGHT: f32 = 520.0;
+/// The most the body takes, however tall the window is: past this the dialog stops being a panel over
+/// the app and becomes a page of its own.
+const MODAL_BODY_HEIGHT: f32 = 760.0;
+
+/// The least it takes, so a short window still opens a dialog that shows a section rather than a slit.
+const MODAL_BODY_MIN: f32 = 240.0;
+
+/// What the dialog's own chrome takes from the window: the heading, the subtitle, and the card's
+/// padding above and below the body.
+///
+/// The modal is centred on the window, so a body that does not leave room for its own chrome is cut
+/// off at both ends — the last row of switches clipped by the bottom edge and the first by the
+/// ceiling. That is what a fixed 460-point body did on a laptop screen: the button that adds a
+/// collection sat with its bottom edge under the frame.
+const MODAL_CHROME: f32 = 120.0;
+
+/// The air the dialog keeps between itself and the window's edges. The modal is centred, so this is
+/// spent twice — once at each end.
+const MODAL_MARGIN: f32 = 64.0;
+
+/// The height the body may take in a window of `window_height` points.
+fn body_ceiling(window_height: f32) -> f32 {
+   let room = window_height - MODAL_CHROME - MODAL_MARGIN;
+
+   room.clamp(MODAL_BODY_MIN, MODAL_BODY_HEIGHT)
+}
 
 /// What a wallet's row says the grant is, in one line.
 struct Row {
@@ -229,6 +252,10 @@ impl WalletGrants {
          return;
       };
 
+      // The ceiling is what the window has room for, not a constant: the dialog is centred, so a
+      // body taller than the window is cut off at both ends rather than scrolled.
+      let ceiling = body_ceiling(egui_ctx.content_rect().height());
+
       let mut open = true;
       let id = Id::unique(("agent_wallet_grant", address));
       let heading = RichText::new(wallet.name()).size(theme.typography.heading);
@@ -249,13 +276,13 @@ impl WalletGrants {
          .max_width(MODAL_WIDTH)
          .frame(frame)
          .show(egui_ctx, |ui| {
-            ui.set_max_height(MODAL_BODY_HEIGHT);
+            ui.set_max_height(ceiling);
 
             // One wallet's switches are taller than a laptop screen once both allowlists have
             // entries, so the body scrolls inside a ceiling rather than growing past the window.
             ScrollArea::vertical()
                .id_salt("agent_wallet_grant_body")
-               .max_height(MODAL_BODY_HEIGHT)
+               .max_height(ceiling)
                .auto_shrink([false, true])
                .show(ui, |ui| {
                   ui.spacing_mut().item_spacing = vec2(theme.spacing.sm, theme.spacing.sm);
@@ -332,6 +359,39 @@ fn row_summary(profile: &AgentProfile, address: Address) -> String {
 fn short(address: Address) -> String {
    let text = format!("{address:#x}");
    format!("{}…{}", &text[..8], &text[text.len() - 6..])
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   /// The body leaves room for the dialog's own chrome in the window it is drawn in.
+   ///
+   /// The modal is centred on the window, so a body that does not leave that room is cut off at both
+   /// ends — which is what a fixed height did: the button that adds a collection sat with its bottom
+   /// edge under the frame.
+   #[test]
+   fn the_body_leaves_room_for_the_chrome() {
+      for height in [460.0_f32, 600.0, 720.0, 932.0, 1440.0] {
+         let ceiling = body_ceiling(height);
+
+         assert!(
+            ceiling > 0.0,
+            "a window of {height} still opens a body"
+         );
+
+         assert!(
+            ceiling + MODAL_CHROME + MODAL_MARGIN <= height + 0.5,
+            "the body and the chrome fit a window of {height}: {ceiling}"
+         );
+      }
+   }
+
+   /// A tall window does not open an endless dialog: the ceiling stops at the maximum.
+   #[test]
+   fn a_tall_window_stops_at_the_maximum() {
+      assert_eq!(body_ceiling(4000.0), MODAL_BODY_HEIGHT);
+   }
 }
 
 /// A stable key for the table, from anything the caller already has.

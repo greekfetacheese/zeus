@@ -860,6 +860,24 @@ fn danger_visuals(theme: &Theme) -> ButtonVisuals {
    }
 }
 
+/// A cell of exactly `size», plotted for its content.
+///
+/// `Ui::allocate_ui» shrinks to what it draws, so a "column" built with it is only ever as wide as its
+/// longest label and every row after it starts somewhere else. This reserves the width the caller
+/// asked for, which is what makes two rows' controls line up — a rail under a name, a switch under a
+/// switch.
+pub(super) fn cell<R>(ui: &mut Ui, size: egui::Vec2, add: impl FnOnce(&mut Ui) -> R) -> R {
+   let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+
+   let mut child = ui.new_child(
+      egui::UiBuilder::new()
+         .max_rect(rect)
+         .layout(egui::Layout::left_to_right(Align::Center)),
+   );
+
+   add(&mut child)
+}
+
 /// A percentage setting on the crate's own rail, with the number beside it.
 ///
 /// One rail and one number, so the two ceilings read as the same kind of thing — a bound a user moves —
@@ -882,21 +900,12 @@ pub(super) fn percent_slider(
       // itself, "Max price impact" and "Max transfer/fee tax" are different widths and the second
       // rail starts a few points right of the first — a bound that "looks almost aligned" is worse
       // than one that obviously is not, because the eye cannot say which of the two is wrong.
-      //
-      // The cell is allocated at its exact size rather than through `allocate_ui`, which shrinks to
-      // its content and leaves the rail where the label happened to end.
-      let (rect, _) = ui.allocate_exact_size(vec2(RAIL_LABEL_WIDTH, CONTROL), Sense::hover());
-
-      let mut child = ui.new_child(
-         egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(Align::Center)),
-      );
-
-      let text = child.add(
-         Label::text(RichText::new(label).size(theme.typography.normal))
-            .wrap_mode(egui::TextWrapMode::Truncate),
-      );
+      let text = cell(ui, vec2(RAIL_LABEL_WIDTH, CONTROL), |ui| {
+         ui.add(
+            Label::text(RichText::new(label).size(theme.typography.normal))
+               .wrap_mode(egui::TextWrapMode::Truncate),
+         )
+      });
 
       ui.ctx().accesskit_node_builder(text.id, |node| node.set_hidden());
 

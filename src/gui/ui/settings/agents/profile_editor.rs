@@ -18,18 +18,45 @@ use crate::core::agent::{
    capability,
 };
 use crate::gui::ui::common::{describe, q_mark};
-use egui::{Align, CollapsingHeader, FontId, Response, RichText, Sense, Ui, vec2};
+use egui::{Align, CollapsingHeader, FontId, Layout, Response, RichText, Sense, Ui, vec2};
 use egui_elements::{Button, Checkbox, ComboBox, Label, Radio, SecureTextEdit, Theme};
 use std::collections::HashMap;
 use std::str::FromStr;
 use zeus_eth::alloy_primitives::Address;
 use zeus_eth::types::ChainId;
 
-/// The width of the column the Tokens and NFTs labels sit in, so the two rows' radios line up.
-const SCOPE_LABEL_WIDTH: f32 = 56.0;
+/// The width of the column the Tokens and NFTs names sit in, so the two rows' answers line up.
+const SCOPE_LABEL_WIDTH: f32 = 72.0;
 
-/// The height of one of those rows: tall enough for a radio's plate and its label.
-const ROW: f32 = 26.0;
+/// The height of one of those rows, and of a switch's cell: tall enough for a tick box and its
+/// label, which is the tallest thing either holds.
+const ROW_HEIGHT: f32 = 26.0;
+
+/// The narrowest a switch's cell may get before two of them stop fitting their words.
+const MIN_SWITCH_CELL: f32 = 150.0;
+
+/// The width of the "Add token" / "Add collection" button beside an address field.
+///
+/// One number for both, so the two forms' fields end at the same x and the two buttons start at it.
+const ADD_BUTTON: f32 = 130.0;
+
+/// The three answers a scope can have, in the order the control offers them.
+///
+/// Each names what it belongs to — "None" alone beside "Every token" would be the same word for two
+/// different questions — and the third is the one that reveals a list.
+const TOKEN_MODES: [&str; 3] = ["No token", "Every token", "Only these tokens"];
+
+/// The same three answers for the other scope, said about NFTs.
+const NFT_MODES: [&str; 3] = ["No NFT", "Every NFT", "Only these collections"];
+
+/// What the token question asks.
+const TOKENS_TIP: &str = "What may leave this wallet: no token at all, every token it holds, or only \
+   the ones on the list below.";
+
+/// What the NFT question asks, and why the list is the whole protection.
+const NFTS_TIP: &str = "What may leave this wallet: no NFT at all, every NFT it holds, or only the \
+   collections on the list below. No price bounds an NFT, so that list is the only thing between it \
+   and an agent.";
 
 /// What the price-impact ceiling is for, in one sentence a reader can act on.
 const PRICE_IMPACT_TIP: &str = "How much of a price impact the agent should tolerate in a swap. \
@@ -176,7 +203,6 @@ impl ProfileEditor {
          // switches a screen owns ended up further apart than the sections themselves.
          let (response, chip) = switch_row(
             ui,
-            ("agent_screen_switch", cap.name),
             theme,
             capability_sentence(cap.name, cap.tier),
             |ui| {
@@ -214,7 +240,7 @@ impl ProfileEditor {
 
       // The sentence rides on the chip beside the switch, not on a line under it: this row sits at the
       // top of the Wallets screen, and the paragraph was the first thing a reader had to get past.
-      let (row, chip) = switch_row(ui, "agent_confirm_each", theme, sentence, |ui| {
+      let (row, chip) = switch_row(ui, theme, sentence, |ui| {
          ui.add(Checkbox::new(
             &mut confirm_each,
             RichText::new("Ask before every action").size(theme.typography.normal),
@@ -363,19 +389,26 @@ impl ProfileEditor {
          ui.spacing_mut().item_spacing = vec2(theme.spacing.sm, theme.spacing.xs);
 
          let mut allow = enabled;
-         let row = ui.add(Checkbox::new(
-            &mut allow,
-            RichText::new("Allow this wallet").size(theme.typography.normal),
-         ));
 
          let sentence = "Off means every switch below is ignored for this wallet.";
+
+         // The master switch says what it turns off on its own chip, like every switch under it: a
+         // paragraph under it was the one caption left on this dialog, and the row it cost pushed the
+         // first section down the body.
+         let (row, chip) = switch_row(ui, theme, sentence, |ui| {
+            ui.add(Checkbox::new(
+               &mut allow,
+               RichText::new("Allow this wallet").size(theme.typography.normal),
+            ))
+         });
+
          ui.ctx().accesskit_node_builder(row.id, |node| {
             node.set_description(sentence);
          });
 
-         let text = RichText::new(sentence).size(theme.typography.small);
-         let label = Label::text(text).wrap();
-         ui.add(label);
+         ui.ctx().accesskit_node_builder(chip.id, |node| {
+            node.set_label("What allowing this wallet means");
+         });
 
          if row.changed() {
             let grant = profile.wallets.entry(address).or_default();
@@ -415,22 +448,9 @@ impl ProfileEditor {
             CollapsingHeader::new(RichText::new("Moving money").size(theme.typography.large))
                .id_salt(("agent_wallet_risky", address))
                .show(ui, |ui| {
-                  // The chip sits on the section's own line, right after the sentence it explains:
-                  // what the two groups mean is the part a user cannot guess from their names.
-                  ui.horizontal(|ui| {
-                     ui.spacing_mut().item_spacing.x = theme.spacing.xs;
-
-                     let heading = RichText::new("These move funds out of this wallet.")
-                        .size(theme.typography.normal);
-                     let sentence = ui.add(Label::text(heading));
-
-                     ui.ctx().accesskit_node_builder(sentence.id, |node| {
-                        node.set_description(MOVE_TIP);
-                     });
-
-                     q_mark(ui, theme, MOVE_TIP);
-                  });
-
+                  // No sentence of its own: the disclosure's heading is what a reader presses, and
+                  // "Out of this wallet" carries the chip that says what it means. A line of prose
+                  // under a heading is the row this dialog had one too many of.
                   if self.capabilities(
                      profile,
                      address,
@@ -455,10 +475,12 @@ impl ProfileEditor {
       changed
    }
 
-   /// Every switch of one tier on one wallet, as a vertical list.
+   /// Every switch of one tier on one wallet, two to a line.
    ///
-   /// A checkbox per row rather than three to a line: the name and the badge sentence are each too
-   /// long to share a line, and a grid of them is what made the old page unreadable.
+   /// They were one per line while each carried its sentence under it, and a row of two would have had
+   /// to fit two paragraphs. The sentence moved to the chip beside the switch, so what is left is a box
+   /// and a word: a column of eight of those is a column of whitespace, and it is what made this dialog
+   /// taller than the window it is drawn on.
    fn capabilities(
       &mut self,
       profile: &mut AgentProfile,
@@ -502,45 +524,37 @@ impl ProfileEditor {
 
       ui.add_space(theme.spacing.xs);
 
-      for cap in caps {
-         let granted =
-            profile.wallets.get(&address).is_some_and(|grant| grant.caps.contains(cap.name));
+      // Two columns of a fixed width. The switches were one per line while each carried its
+      // sentence under it; with the sentence on a chip a line of two fits easily, and eight rows of
+      // one are what made this dialog taller than the window it is drawn on.
+      let column = ((ui.available_width() - theme.spacing.md) * 0.5).max(MIN_SWITCH_CELL);
 
-         let mut on = granted;
+      for pair in caps.chunks(2) {
+         // Read before the row is drawn: the row borrows the profile to answer what each switch holds,
+         // and the press it reports is applied after the row has been laid out.
+         let granted = |cap: &Capability| {
+            profile.wallets.get(&address).is_some_and(|grant| grant.caps.contains(cap.name))
+         };
 
-         let text = grant_name(cap.name);
+         let held = [granted(pair[0]), pair.get(1).copied().is_some_and(granted)];
 
-         // The sentence a capability carries is what it exposes, and a line under every switch is how
-         // the page became a wall of prose: it rides on the question mark beside the switch. The two
-         // are one row, because every direct child of a vertical `Ui` gets a row of its own — the
-         // chip alone on a line under the switch was that rule, not a spacing problem.
-         let (response, chip) = switch_row(
-            ui,
-            ("agent_wallet_switch", cap.name, address),
-            theme,
-            capability_sentence(cap.name, tier),
-            |ui| {
-               ui.add(Checkbox::new(
-                  &mut on,
-                  RichText::new(&text).size(theme.typography.normal),
-               ))
-            },
-         );
+         let pressed = ui
+            .horizontal(|ui| {
+               ui.spacing_mut().item_spacing.x = theme.spacing.md;
 
-         describe(
-            ui,
-            &response,
-            format!("{text} · tier {}", cap.tier.level()),
-         );
+               let first = switch_cell(ui, theme, column, pair[0], held[0]);
 
-         // The chip is a second control for the same switch, so it is named after what it explains:
-         // twenty of them all called "What this means" is a list a reader has to walk to compare.
-         ui.ctx().accesskit_node_builder(chip.id, |node| {
-            node.set_label(format!("What {text} may do"));
-         });
+               let second =
+                  pair.get(1).and_then(|cap| switch_cell(ui, theme, column, cap, held[1]));
 
-         if response.changed() && self.toggle(profile, cap.name, Some(address), on) {
-            changed = true;
+               [first, second]
+            })
+            .inner;
+
+         for (name, on) in pressed.into_iter().flatten() {
+            if self.toggle(profile, name, Some(address), on) {
+               changed = true;
+            }
          }
       }
 
@@ -548,6 +562,12 @@ impl ProfileEditor {
    }
 
    /// What may leave the wallet: the token and NFT scopes, and their allowlists.
+   ///
+   /// The two are the same question with a different noun, so they are drawn the same way and by the
+   /// same function: a name in one column, three answers in the next, and the list that the third
+   /// answer needs under them. The answers used to be three radios strung together with the page's
+   /// item spacing, so "Every token Only these tokens" read as one phrase and the pointer had no gap
+   /// to aim the last one at.
    fn movable(
       &mut self,
       profile: &mut AgentProfile,
@@ -557,7 +577,18 @@ impl ProfileEditor {
    ) -> bool {
       let mut changed = false;
 
-      ui.add_space(theme.spacing.md);
+      // Its own heading, because the switches above it are permissions on the wallet and these are a
+      // bound on what may leave it: without one the scope rows read as two more switches in the list.
+      ui.add_space(theme.spacing.lg);
+
+      // The list a scope reveals is indented to the answers' own x, so it reads as belonging to the
+      // third answer rather than as a block of its own. egui's default 18 points lands between the
+      // name and the answers, which is the one place a list cannot be mistaken for either.
+      ui.spacing_mut().indent = SCOPE_LABEL_WIDTH + theme.spacing.md;
+
+      ui.label(RichText::new("What may leave this wallet").size(theme.typography.large));
+
+      ui.add_space(theme.spacing.xs);
 
       let tokens = profile
          .wallets
@@ -568,24 +599,14 @@ impl ProfileEditor {
       let choice = token_choice(&tokens);
       let mut picked = choice;
 
-      // The label is a cell of its own, so "Tokens" and "NFTs" start at the same x and the three
-      // radios of each row start at the same x as each other. Left to a plain horizontal row, the
-      // second row's radios shifted right by the width of the first row's label.
-      ui.horizontal(|ui| {
-         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
-
-         let label = Label::text(RichText::new("Tokens").size(theme.typography.normal)).wrap();
-
-         ui.allocate_ui(vec2(SCOPE_LABEL_WIDTH, ROW), |ui| {
-            ui.add(label);
-         });
-
-         // Every scope says what it belongs to, because three radios named Nothing, Everything and
-         // Only these are the same words for tokens and for NFTs.
-         ui.add(Radio::new(&mut picked, 0, "No token"));
-         ui.add(Radio::new(&mut picked, 1, "Every token"));
-         ui.add(Radio::new(&mut picked, 2, "Only these tokens"));
-      });
+      scope_row(
+         ui,
+         theme,
+         "Tokens",
+         &mut picked,
+         TOKEN_MODES,
+         TOKENS_TIP,
+      );
 
       if picked != choice {
          let grant = profile.wallets.entry(address).or_default();
@@ -606,23 +627,16 @@ impl ProfileEditor {
       let choice = nft_choice(&nfts);
       let mut picked = choice;
 
-      ui.horizontal(|ui| {
-         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+      ui.add_space(theme.spacing.md);
 
-         let label = Label::text(RichText::new("NFTs").size(theme.typography.normal)).wrap();
-
-         ui.allocate_ui(vec2(SCOPE_LABEL_WIDTH, ROW), |ui| {
-            ui.add(label);
-         });
-
-         ui.add(Radio::new(&mut picked, 0, "No NFT"));
-         ui.add(Radio::new(&mut picked, 1, "Every NFT"));
-         ui.add(Radio::new(
-            &mut picked,
-            2,
-            "Only these collections",
-         ));
-      });
+      scope_row(
+         ui,
+         theme,
+         "NFTs",
+         &mut picked,
+         NFT_MODES,
+         NFTS_TIP,
+      );
 
       if picked != choice {
          let grant = profile.wallets.entry(address).or_default();
@@ -638,6 +652,11 @@ impl ProfileEditor {
    }
 
    /// The token allowlist: what is on it, and the row that adds to it.
+   ///
+   /// The list sits in an indent under the answers that revealed it, so a reader can see that it
+   /// belongs to "Only these tokens" and not to the section as a whole. The add row is one line —
+   /// chain, address, button — because two rows pushed the dialog past its ceiling before the list
+   /// itself had anything in it.
    fn token_allowlist(
       &mut self,
       profile: &mut AgentProfile,
@@ -645,52 +664,64 @@ impl ProfileEditor {
       theme: &Theme,
       ui: &mut Ui,
    ) -> bool {
-      let mut changed = false;
-
       let tokens = match profile.wallets.get(&address).map(|grant| grant.tokens.clone()) {
          Some(TokenScope::Allowlist { tokens }) => tokens,
          _ => Vec::new(),
       };
 
-      if tokens.is_empty() {
-         ui.label(
-            RichText::new("No token is allowed yet, so nothing may leave this wallet.")
-               .size(theme.typography.small),
-         );
-      }
+      ui.indent(("agent_token_list", address), |ui| {
+         let mut changed = false;
 
-      for token in &tokens {
-         let mut remove = false;
+         ui.spacing_mut().item_spacing.y = theme.spacing.xs;
 
-         ui.horizontal(|ui| {
-            ui.label(
-               RichText::new(format!(
+         if tokens.is_empty() {
+            let text = RichText::new("No token is allowed yet, so nothing may leave this wallet.")
+               .size(theme.typography.small)
+               .color(theme.colors.text_muted);
+
+            ui.add(Label::text(text).wrap());
+         }
+
+         for token in &tokens {
+            let mut remove = false;
+
+            ui.horizontal(|ui| {
+               let text = RichText::new(format!(
                   "{} on {}",
                   short(token.address),
                   chain_name(token.chain)
                ))
-               .size(theme.typography.normal),
-            );
+               .size(theme.typography.normal);
 
-            let button = Button::new(RichText::new("Remove").size(theme.typography.normal))
-               .min_size(vec2(100.0, CONTROL))
-               .label_align(Align::Center);
+               ui.add(Label::text(text).wrap());
 
-            remove = ui.add(button).clicked();
-         });
+               // The button is the same distance from the right edge on every row, so a list of them
+               // reads as a column instead of a ragged edge.
+               ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                  let button = Button::new(RichText::new("Remove").size(theme.typography.normal))
+                     .min_size(vec2(90.0, CONTROL))
+                     .label_align(Align::Center);
 
-         if remove
-            && let Some(grant) = profile.wallets.get_mut(&address)
-            && let TokenScope::Allowlist { tokens } = &mut grant.tokens
-         {
-            tokens.retain(|entry| entry != token);
-            changed = true;
+                  remove = ui.add(button).clicked();
+               });
+            });
+
+            if remove
+               && let Some(grant) = profile.wallets.get_mut(&address)
+               && let TokenScope::Allowlist { tokens } = &mut grant.tokens
+            {
+               tokens.retain(|entry| entry != token);
+               changed = true;
+            }
          }
-      }
 
-      let added = self.add_token_row(profile, address, theme, ui);
+         ui.add_space(theme.spacing.xs);
 
-      changed || added
+         let added = self.add_token_row(profile, address, theme, ui);
+
+         changed || added
+      })
+      .inner
    }
 
    fn add_token_row(
@@ -704,28 +735,33 @@ impl ProfileEditor {
       let mut add = false;
 
       ui.horizontal(|ui| {
-         ui.label(RichText::new("Chain").size(theme.typography.normal));
+         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+
          chain_picker(ui, ("token_chain", address), &mut chain);
-      });
 
-      self.token_chain.insert(address, chain);
+         let typed = self.token_input.entry(address).or_default();
 
-      let typed = self.token_input.entry(address).or_default();
+         // The field takes what the picker and the button leave, so the row ends at the dialog's edge
+         // instead of at a fixed 320 with a gap before the button.
+         let width = (ui.available_width() - ADD_BUTTON - theme.spacing.sm).max(140.0);
 
-      ui.horizontal(|ui| {
          ui.add(
             SecureTextEdit::singleline(typed)
                .accessible_name("Token address")
+               .hint_text("Token address")
                .font(FontId::proportional(theme.typography.normal))
-               .desired_width(320.0),
+               .desired_width(width)
+               .min_size(vec2(width, CONTROL)),
          );
 
          let button = Button::new(RichText::new("Add token").size(theme.typography.normal))
-            .min_size(vec2(120.0, CONTROL))
+            .min_size(vec2(ADD_BUTTON, CONTROL))
             .label_align(Align::Center);
 
          add = ui.add(button).clicked();
       });
+
+      self.token_chain.insert(address, chain);
 
       if !add {
          return false;
@@ -763,52 +799,63 @@ impl ProfileEditor {
       theme: &Theme,
       ui: &mut Ui,
    ) -> bool {
-      let mut changed = false;
-
       let nfts = match profile.wallets.get(&address).map(|grant| grant.nfts.clone()) {
          Some(NftScope::Allowlist { nfts }) => nfts,
          _ => Vec::new(),
       };
 
-      if nfts.is_empty() {
-         ui.label(
-            RichText::new("No collection is allowed yet, so no NFT may leave this wallet.")
-               .size(theme.typography.small),
-         );
-      }
+      ui.indent(("agent_nft_list", address), |ui| {
+         let mut changed = false;
 
-      for nft in &nfts {
-         let mut remove = false;
+         ui.spacing_mut().item_spacing.y = theme.spacing.xs;
 
-         ui.horizontal(|ui| {
-            ui.label(
-               RichText::new(format!(
+         if nfts.is_empty() {
+            let text =
+               RichText::new("No collection is allowed yet, so no NFT may leave this wallet.")
+                  .size(theme.typography.small)
+                  .color(theme.colors.text_muted);
+
+            ui.add(Label::text(text).wrap());
+         }
+
+         for nft in &nfts {
+            let mut remove = false;
+
+            ui.horizontal(|ui| {
+               let text = RichText::new(format!(
                   "{} on {}",
                   short(nft.collection),
                   chain_name(nft.chain)
                ))
-               .size(theme.typography.normal),
-            );
+               .size(theme.typography.normal);
 
-            let button = Button::new(RichText::new("Remove").size(theme.typography.normal))
-               .min_size(vec2(100.0, CONTROL))
-               .label_align(Align::Center);
+               ui.add(Label::text(text).wrap());
 
-            remove = ui.add(button).clicked();
-         });
+               ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                  let button = Button::new(RichText::new("Remove").size(theme.typography.normal))
+                     .min_size(vec2(90.0, CONTROL))
+                     .label_align(Align::Center);
 
-         if remove
-            && let Some(grant) = profile.wallets.get_mut(&address)
-            && let NftScope::Allowlist { nfts } = &mut grant.nfts
-         {
-            nfts.retain(|entry| entry != nft);
-            changed = true;
+                  remove = ui.add(button).clicked();
+               });
+            });
+
+            if remove
+               && let Some(grant) = profile.wallets.get_mut(&address)
+               && let NftScope::Allowlist { nfts } = &mut grant.nfts
+            {
+               nfts.retain(|entry| entry != nft);
+               changed = true;
+            }
          }
-      }
 
-      let added = self.add_nft_row(profile, address, theme, ui);
+         ui.add_space(theme.spacing.xs);
 
-      changed || added
+         let added = self.add_nft_row(profile, address, theme, ui);
+
+         changed || added
+      })
+      .inner
    }
 
    fn add_nft_row(
@@ -819,31 +866,34 @@ impl ProfileEditor {
       ui: &mut Ui,
    ) -> bool {
       let mut chain = *self.nft_chain.entry(address).or_insert_with(|| ChainId::Ethereum.id());
-
-      ui.horizontal(|ui| {
-         ui.label(RichText::new("Chain").size(theme.typography.normal));
-         chain_picker(ui, ("nft_chain", address), &mut chain);
-      });
-
-      self.nft_chain.insert(address, chain);
-
-      let typed = self.nft_input.entry(address).or_default();
       let mut add = false;
 
       ui.horizontal(|ui| {
+         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+
+         chain_picker(ui, ("nft_chain", address), &mut chain);
+
+         let typed = self.nft_input.entry(address).or_default();
+
+         let width = (ui.available_width() - ADD_BUTTON - theme.spacing.sm).max(140.0);
+
          ui.add(
             SecureTextEdit::singleline(typed)
                .accessible_name("Collection address")
+               .hint_text("Collection address")
                .font(FontId::proportional(theme.typography.normal))
-               .desired_width(320.0),
+               .desired_width(width)
+               .min_size(vec2(width, CONTROL)),
          );
 
          let button = Button::new(RichText::new("Add collection").size(theme.typography.normal))
-            .min_size(vec2(140.0, CONTROL))
+            .min_size(vec2(ADD_BUTTON, CONTROL))
             .label_align(Align::Center);
 
          add = ui.add(button).clicked();
       });
+
+      self.nft_chain.insert(address, chain);
 
       if !add {
          return false;
@@ -997,7 +1047,9 @@ fn chain_picker(ui: &mut Ui, salt: (&'static str, Address), chain: &mut u64) {
       .fill_width(true)
       .expand(Some(6.0));
 
-   ComboBox::new(salt, label).width(200.0).show_ui(ui, |ui| {
+   // Narrower than the address field it stands beside: a chain name is a word, and the field is
+   // a 42-character address that has to stay readable in one piece.
+   ComboBox::new(salt, label).width(150.0).show_ui(ui, |ui| {
       for supported in ChainId::supported_chains() {
          let text = RichText::new(supported.name());
          let label = Label::text(text)
@@ -1029,7 +1081,6 @@ fn chain_name(chain: u64) -> String {
 /// and places on the next, which is one frame too many for a chip that has to sit on a switch's line.
 fn switch_row(
    ui: &mut Ui,
-   _salt: impl std::hash::Hash + std::fmt::Debug,
    theme: &Theme,
    says: &'static str,
    switch: impl FnOnce(&mut Ui) -> Response,
@@ -1043,6 +1094,73 @@ fn switch_row(
       (switch, chip)
    })
    .inner
+}
+
+/// One question about what may leave the wallet, and its three answers on one line.
+///
+/// The name is a cell of a fixed width so both questions' answers start at the same x, and a chip
+/// after the last answer says what the question covers — the answers are three short words, and the
+/// difference between "every token" and "only these" is not something a word can carry on its own.
+fn scope_row(
+   ui: &mut Ui,
+   theme: &Theme,
+   name: &'static str,
+   picked: &mut u8,
+   answers: [&'static str; 3],
+   says: &'static str,
+) {
+   ui.horizontal(|ui| {
+      ui.spacing_mut().item_spacing.x = theme.spacing.md;
+
+      super::cell(ui, vec2(SCOPE_LABEL_WIDTH, ROW_HEIGHT), |ui| {
+         ui.add(Label::text(RichText::new(name).size(theme.typography.normal)).wrap());
+      });
+
+      for (index, answer) in answers.into_iter().enumerate() {
+         ui.add(Radio::new(&mut *picked, index as u8, answer));
+      }
+
+      q_mark(ui, theme, says);
+   });
+}
+
+/// One switch in a cell of `width`, answering the state it was moved to when it was pressed.
+///
+/// The cell is exact, not content-sized: two switches to a line only line up if both are told how
+/// wide their slot is, and `allocate_ui` would give each the width of its own label.
+fn switch_cell(
+   ui: &mut Ui,
+   theme: &Theme,
+   width: f32,
+   cap: &Capability,
+   granted: bool,
+) -> Option<(&'static str, bool)> {
+   let mut on = granted;
+   let text = grant_name(cap.name);
+   let says = capability_sentence(cap.name, cap.tier);
+
+   let (response, chip) = super::cell(ui, vec2(width, ROW_HEIGHT), |ui| {
+      switch_row(ui, theme, says, |ui| {
+         ui.add(Checkbox::new(
+            &mut on,
+            RichText::new(&text).size(theme.typography.normal),
+         ))
+      })
+   });
+
+   describe(
+      ui,
+      &response,
+      format!("{text} · tier {}", cap.tier.level()),
+   );
+
+   // Named after what it explains, not "What this means": twenty chips with one name is a list a
+   // reader has to walk to compare.
+   ui.ctx().accesskit_node_builder(chip.id, |node| {
+      node.set_label(format!("What {text} may do"));
+   });
+
+   response.changed().then_some((cap.name, on))
 }
 
 /// The word on a wallet's switch for a capability.
