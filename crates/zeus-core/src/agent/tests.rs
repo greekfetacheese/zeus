@@ -391,6 +391,12 @@ fn the_capability_catalog_has_unique_names_and_the_documented_axes() {
       capability("wallet.write.delegate").map(|cap| cap.tier),
       Some(RiskTier::Low)
    );
+   // Revoking an approval takes a permission away; the allowance belongs to someone else, so the
+   // wallet's own balance does not move and the call is not a value transfer.
+   assert_eq!(
+      capability("wallet.write.approvals_revoke").map(|cap| cap.tier),
+      Some(RiskTier::Low)
+   );
    assert_eq!(
       capability("wallet.write.send").map(|cap| cap.scope),
       Some(CapabilityScope::Wallet)

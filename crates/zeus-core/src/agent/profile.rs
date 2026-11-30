@@ -457,7 +457,9 @@ pub const CAPABILITIES: &[Capability] = &[
    ),
    wallet("wallet.read.names", RiskTier::Read),
    wallet("wallet.write.portfolio", RiskTier::Low),
-   wallet("wallet.write.approvals_revoke", RiskTier::Money),
+   // Revoking an approval takes a permission away; it does not spend anything. The allowance it
+   // clears belongs to someone else, so the wallet's own balance is untouched by the call.
+   wallet("wallet.write.approvals_revoke", RiskTier::Low),
    wallet("wallet.write.send", RiskTier::Money),
    wallet("wallet.write.nft_send", RiskTier::Money),
    wallet("wallet.write.swap", RiskTier::Money),
