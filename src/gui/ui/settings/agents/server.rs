@@ -13,7 +13,7 @@ use zeus_mcp::{ServerConfig, ServerHandle, ServerStatus};
 pub fn start(ctx: &ZeusCtx) -> Result<ServerHandle, String> {
    let config = ServerConfig::new(
       ctx.clone(),
-      Arc::new(crate::agent_ops::ZeusOps),
+      Arc::new(crate::agent::ops::ZeusOps),
       crate::runtime::rt().clone(),
    );
 

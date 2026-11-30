@@ -2555,7 +2555,7 @@ async fn adding_an_endpoint_that_is_already_listed_is_refused_first() {
 
 /// The three screens whose types live in the binary, as a double.
 ///
-/// The real implementation is `crate::agent_screens`, which this crate cannot name. This double answers
+/// The real implementation is `crate::agent::screens`, which this crate cannot name. This double answers
 /// the same records and keeps the keyboard screen's values in memory, so a test can watch a patch go
 /// through the port and read the screen back afterwards.
 #[derive(Clone)]

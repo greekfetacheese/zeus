@@ -54,7 +54,7 @@ impl Knobs {
 
 /// What one quote request would get.
 pub async fn quote(ctx: ZeusCtx, request: QuoteRequest) -> Result<SwapQuote, ExecError> {
-   let chain = super::agent_tx::chain(request.chain)?;
+   let chain = super::tx::chain(request.chain)?;
    let currency_in = currency(&ctx, chain, request.from, request.currency_in).await?;
    let currency_out = currency(&ctx, chain, request.from, request.currency_out).await?;
    let amount_in = amount_for(
@@ -118,7 +118,7 @@ pub async fn swap(
    env: AgentEnv,
    request: SwapRequest,
 ) -> Result<TransactionRich, ExecError> {
-   let chain = super::agent_tx::chain(request.chain)?;
+   let chain = super::tx::chain(request.chain)?;
    let currency_in = currency(&ctx, chain, request.from, request.currency_in).await?;
    let currency_out = currency(&ctx, chain, request.from, request.currency_out).await?;
    let amount_in = amount_for(
@@ -133,10 +133,10 @@ pub async fn swap(
       return match pair {
          Wrapped::Eth => wrap_eth(ctx, env, request.from, chain, amount_in)
             .await
-            .map_err(super::agent_tx::classify),
+            .map_err(super::tx::classify),
          Wrapped::Weth => unwrap_weth(ctx, env, request.from, chain, amount_in)
             .await
-            .map_err(super::agent_tx::classify),
+            .map_err(super::tx::classify),
       };
    }
 
@@ -176,7 +176,7 @@ pub async fn swap(
       quote.swap_steps,
    )
    .await
-   .map_err(super::agent_tx::classify)
+   .map_err(super::tx::classify)
 }
 
 /// Which way a pair wraps, when it is one pair of the same coin.
@@ -209,7 +209,7 @@ async fn currency(
    }
 
    Ok(Currency::from(
-      super::agent_tx::erc20(ctx, chain, owner, address).await?,
+      super::tx::erc20(ctx, chain, owner, address).await?,
    ))
 }
 

@@ -9,7 +9,7 @@
 //! values an agent sees are the ones the page is showing, never a second copy.
 //!
 //! Two more things only the binary can do arrive the same way: adding a Uniswap pool (the lookup is the
-//! app's own code, see [`crate::agent_pools`]) and opening the window that finishes an operation only the
+//! app's own code, see [`crate::agent::pools`]) and opening the window that finishes an operation only the
 //! owner can end — a key typed into Zeus, an archive chosen in a file dialog.
 
 use crate::core::AgentEnv;
@@ -37,17 +37,17 @@ impl AgentOps for ZeusOps {
    }
 
    fn bin_screens(&self) -> Vec<BinScreen> {
-      crate::agent_screens::screens()
+      crate::agent::screens::screens()
    }
 
    fn apply_bin_screen(&self, name: &str, patch: &Value) -> Result<Applied, SettingsError> {
-      crate::agent_screens::apply(name, patch)
+      crate::agent::screens::apply(name, patch)
    }
 
    fn add_pool(&self, request: PoolRequest) -> OpsFuture<'_, Result<Value, PoolError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_pools::add(ctx, request))
+      Box::pin(crate::agent::pools::add(ctx, request))
    }
 
    fn open_handback(&self, handback: Handback) -> Result<(), String> {
@@ -97,7 +97,7 @@ impl AgentOps for ZeusOps {
 ///
 /// Each reads the live context when it is called — never a copy taken when the agent was granted — so a
 /// switch, a wallet or the whole app state is whatever it is now. The flows' own guard order is inside
-/// `crate::agent_tx`.
+/// `crate::agent::tx`.
 impl TxFlows for ZeusOps {
    fn send(
       &self,
@@ -106,7 +106,7 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_tx::send(ctx, env, request))
+      Box::pin(crate::agent::tx::send(ctx, env, request))
    }
 
    fn send_nft(
@@ -116,7 +116,7 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_tx::send_nft(ctx, env, request))
+      Box::pin(crate::agent::tx::send_nft(ctx, env, request))
    }
 
    fn revoke(
@@ -126,7 +126,7 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_tx::revoke(ctx, env, request))
+      Box::pin(crate::agent::tx::revoke(ctx, env, request))
    }
 
    fn delegate(
@@ -136,7 +136,7 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_tx::delegate(ctx, env, request))
+      Box::pin(crate::agent::tx::delegate(ctx, env, request))
    }
 
    fn swap(
@@ -146,7 +146,7 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_swap::swap(ctx, env, request))
+      Box::pin(crate::agent::swap::swap(ctx, env, request))
    }
 
    fn bridge(
@@ -156,7 +156,7 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_bridge::bridge(ctx, env, request))
+      Box::pin(crate::agent::bridge::bridge(ctx, env, request))
    }
 
    fn shield(
@@ -166,7 +166,7 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_tx::shield(ctx, env, request))
+      Box::pin(crate::agent::tx::shield(ctx, env, request))
    }
 
    fn unshield(
@@ -176,7 +176,7 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_tx::unshield(ctx, env, request))
+      Box::pin(crate::agent::tx::unshield(ctx, env, request))
    }
 
    fn merge_notes(
@@ -186,13 +186,13 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<TransactionRich, ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_tx::merge_notes(ctx, env, request))
+      Box::pin(crate::agent::tx::merge_notes(ctx, env, request))
    }
 
    fn quote(&self, request: QuoteRequest) -> QuoteFuture<'_> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_swap::quote(ctx, request))
+      Box::pin(crate::agent::swap::quote(ctx, request))
    }
 
    fn screen(
@@ -202,12 +202,12 @@ impl TxFlows for ZeusOps {
    ) -> TxFuture<'_, Result<(), ExecError>> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      Box::pin(crate::agent_tx::screen(ctx, chain, recipient))
+      Box::pin(crate::agent::tx::screen(ctx, chain, recipient))
    }
 
    fn stored_bundler_url(&self) -> Option<String> {
       let ctx = crate::gui::SHARED_GUI.read(|gui| gui.ctx.clone());
 
-      crate::agent_tx::stored_bundler_url(&ctx)
+      crate::agent::tx::stored_bundler_url(&ctx)
    }
 }

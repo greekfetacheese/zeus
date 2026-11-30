@@ -24,8 +24,8 @@ pub async fn bridge(
    env: AgentEnv,
    request: BridgeRequest,
 ) -> Result<TransactionRich, ExecError> {
-   let from_chain = super::agent_tx::chain(request.chain)?;
-   let to_chain = super::agent_tx::chain(request.dest_chain)?;
+   let from_chain = super::tx::chain(request.chain)?;
+   let to_chain = super::tx::chain(request.dest_chain)?;
 
    // The page's bridge deposits the wrapped native token of the source chain, and nothing else. An
    // allowlist entry for another asset names something this flow cannot send.
@@ -140,5 +140,5 @@ pub async fn bridge(
       None,
    )
    .await
-   .map_err(super::agent_tx::classify)
+   .map_err(super::tx::classify)
 }
