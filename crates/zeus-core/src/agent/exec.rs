@@ -23,6 +23,7 @@ use super::policy::{Decision, Denial, announce_denial, authorise, percent, prech
 use super::profile::{AgentProfile, ProfileMode, TokenRef};
 use super::read;
 use crate::sim::approval_diff::ApprovalKind;
+use crate::sim::balance_diff::BalanceChange;
 use crate::tx::{
    PriorityTier, SimReview, TransactionAnalysis, TransactionRich, analyse,
    ensure_recipient_is_not_contract, price_analysis,
@@ -1024,28 +1025,12 @@ fn policy_row(call: &ExecCall, profile: &AgentProfile) -> Value {
 
 /// What the simulation measured, in the shape every answer carries amounts in.
 fn simulation_row(chain: u64, analysis: &TransactionAnalysis) -> Value {
-   let tokens: Vec<Value> = analysis
-      .balance_diff
-      .tokens
-      .iter()
-      .map(|change| {
-         let delta = change.abs_delta();
-         let usd = NumericValue::value(delta.f64(), change.price.f64());
+   let tokens: Vec<Value> = analysis.balance_diff.tokens.iter().map(change_row).collect();
 
-         json!({
-             "token": read::currency_row(&change.currency),
-             "direction": if change.is_increase() { "in" } else { "out" },
-             "delta": read::amount(
-                 &delta,
-                 change.currency.decimals(),
-                 change.currency.symbol(),
-                 Some(&usd),
-             ),
-             "before": change.before.flatten(),
-             "after": change.after.flatten(),
-         })
-      })
-      .collect();
+   // The chain's own coin moves without a token row: a swap that buys ETH, a send of it, the gas. It is
+   // reported beside the token rows rather than inside them, because it has no contract address to key
+   // one by — and without it a token-for-ETH swap read as though the input left and nothing arrived.
+   let native = analysis.balance_diff.native.as_ref().map(change_row);
 
    let nfts: Vec<Value> = analysis
       .balance_diff
@@ -1086,10 +1071,33 @@ fn simulation_row(chain: u64, analysis: &TransactionAnalysis) -> Value {
        "gas_used": analysis.gas_used,
        "gas_limit": crate::default_gas_limit(analysis.gas_used),
        "value": read::amount(&NumericValue::format_wei(analysis.value, 18), 18, &read::native_symbol(chain), None),
+       "native": native,
        "tokens": tokens,
        "nfts": nfts,
        "approvals": approvals,
        "review": analysis.review.as_ref().map(review_row),
+   })
+}
+
+/// One balance change, as the answer carries it.
+///
+/// The token rows and the native row share this shape on purpose: a caller reading a delta should not have
+/// to know which one it is looking at.
+fn change_row(change: &BalanceChange) -> Value {
+   let delta = change.abs_delta();
+   let usd = NumericValue::value(delta.f64(), change.price.f64());
+
+   json!({
+       "token": read::currency_row(&change.currency),
+       "direction": if change.is_increase() { "in" } else { "out" },
+       "delta": read::amount(
+           &delta,
+           change.currency.decimals(),
+           change.currency.symbol(),
+           Some(&usd),
+       ),
+       "before": change.before.flatten(),
+       "after": change.after.flatten(),
    })
 }
 

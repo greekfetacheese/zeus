@@ -87,11 +87,15 @@ pub const SET: ToolSpec = ToolSpec {
 /// `currencies` screen, because the grant named one. The token list has no screen at all — `currency_add`
 /// is the tool for it — so the refusal names the screens that do exist and points at the verb.
 fn unknown_screen(name: &str, tool: &str) -> ToolError {
-   let known: Vec<&str> = read::SCREENS
+   // The two tables overlap: a screen this build can both read and write appears in each, and listing it
+   // twice in the refusal reads as though there were two of them.
+   let mut known: Vec<&str> = read::SCREENS
       .iter()
       .map(|screen| screen.name)
       .chain(settings::SCREENS.iter().map(|screen| screen.name))
       .collect();
+   known.sort_unstable();
+   known.dedup();
 
    // A capability of this name with no screen behind it: the token list is the only one, and a model that
    // holds the switch asks for the page. Say which tool replaces it rather than repeating the name back.
