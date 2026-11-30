@@ -435,6 +435,178 @@ fn nothing_on_the_page_overlaps_or_leaves_the_window() {
       }
    }
 }
+/// Deleting an agent asks in a dialog, over the list it was asked from.
+///
+/// The question used to be drawn into the page itself: pressing Delete on a row inserted a paragraph
+/// and a pair of buttons under it, which pushed every row below the one being deleted down the page.
+/// A question about one row does not belong in the list of rows.
+#[test]
+fn deleting_an_agent_asks_in_a_dialog_over_the_list() {
+   let (ctx, mut gui, zeus) = settings_window();
+
+   zeus.write(|zeus| {
+      zeus.agent_profiles.insert(AgentProfile::new(
+         "Claude Code — laptop",
+         [9u8; 32],
+         0,
+      ));
+   });
+
+   zeus.write(|zeus| {
+      gui.settings.open_page(
+         SettingsPage::Agents,
+         zeus,
+         &mut gui.appearance_settings,
+      );
+   });
+
+   let nodes = render_settings(&ctx, &mut gui, &zeus, Vec::new());
+   let open = button_named(&nodes, "Open");
+
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, open)],
+   );
+
+   let rows = nodes
+      .iter()
+      .filter(|(_, node)| node.role() == Role::Button)
+      .filter_map(|(_, node)| node.bounds())
+      .count();
+
+   let delete = button_named(&nodes, "Delete");
+
+   // The press is answered by the profile screen, which the page draws after the dialog it already
+   // placed this frame: the question itself is up on the pass after the one that asked it.
+   render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, delete)],
+   );
+   let nodes = render_settings(&ctx, &mut gui, &zeus, Vec::new());
+
+   // One dialog, and the question it asks is the row's, in words.
+   let dialogs: Vec<&Node> = nodes
+      .iter()
+      .filter(|(_, node)| node.role() == Role::Dialog)
+      .map(|(_, node)| node)
+      .collect();
+
+   assert_eq!(
+      dialogs.len(),
+      1,
+      "the question is one dialog: {:?}",
+      role_counts(&nodes)
+   );
+
+   let words = spoken(&nodes);
+   assert!(
+      words.iter().any(|text| text.contains("Delete this agent?")),
+      "it asks before it deletes: {words:?}"
+   );
+   assert!(
+      words.iter().any(|text| text.contains("stops working immediately")),
+      "and says what the press costs: {words:?}"
+   );
+
+   // The two answers are buttons in the dialog, and the page behind it is unchanged.
+   let names = button_names(&nodes);
+   assert!(
+      names.contains(&"Keep agent") && names.contains(&"Delete agent"),
+      "both answers are offered: {names:?}"
+   );
+   assert!(
+      buttons(&nodes) >= rows,
+      "the list behind the dialog is still drawn: {rows} before, {} after",
+      buttons(&nodes)
+   );
+
+   // Nothing is deleted until the question is answered.
+   assert_eq!(
+      zeus.read(|zeus| zeus.agent_profiles.profiles().len()),
+      1,
+      "asking does not delete"
+   );
+}
+
+/// A row of agents reads as a column: every row is the same height, and its control sits at the
+/// same x on each of them.
+///
+/// The rows used to size themselves from their own words, so a list of three agents was three cards
+/// of three heights and the Open button moved down the right edge with each of them.
+#[test]
+fn every_agent_row_is_the_same_height() {
+   let (ctx, mut gui, zeus) = settings_window();
+
+   zeus.write(|zeus| {
+      for (index, name) in [
+         "Neo",
+         "A much longer name than the others by far",
+         "Trinity",
+      ]
+      .into_iter()
+      .enumerate()
+      {
+         let mut profile = AgentProfile::new(name, [index as u8 + 1; 32], 0);
+         profile.enabled = index != 1;
+         zeus.agent_profiles.insert(profile);
+      }
+   });
+
+   zeus.write(|zeus| {
+      gui.settings.open_page(
+         SettingsPage::Agents,
+         zeus,
+         &mut gui.appearance_settings,
+      );
+   });
+
+   let nodes = render_settings(&ctx, &mut gui, &zeus, Vec::new());
+
+   let mut opens: Vec<(f32, f32, f32)> = nodes
+      .iter()
+      .filter(|(_, node)| node.role() == Role::Button && node.label() == Some("Open"))
+      .filter_map(|(_, node)| node.bounds())
+      .map(|rect| (rect.y0 as f32, rect.y1 as f32, rect.x0 as f32))
+      .collect();
+
+   opens.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+   assert_eq!(opens.len(), 3, "one Open per agent: {opens:?}");
+
+   let height = opens[0].1 - opens[0].0;
+
+   for pair in opens.windows(2) {
+      let (top, bottom, _) = pair[0];
+      let (next_top, _, _) = pair[1];
+      let pitch = next_top - top;
+
+      assert!(
+         (pitch - (height + 14.0)).abs() < 2.0 || pitch > height + 13.0,
+         "the rows keep one pitch whatever their words: {opens:?}"
+      );
+
+      assert!(bottom > top, "the button has a height: {opens:?}");
+   }
+
+   // The control is against the same edge of every row, whatever the name is.
+   let first_x = opens[0].2;
+   for (_, _, x) in &opens {
+      assert!(
+         (x - first_x).abs() < 0.5,
+         "every Open button sits at the same x: {opens:?}"
+      );
+   }
+}
+
+/// How many buttons the tree holds.
+fn buttons(nodes: &[(NodeId, Node)]) -> usize {
+   nodes.iter().filter(|(_, node)| node.role() == Role::Button).count()
+}
+
 /// The page keeps one brake: with every credential off there is nothing to stop, and with one on,
 /// a single press leaves no agent able to connect — the guarantee the removed Stop button gave.
 #[test]
@@ -544,9 +716,15 @@ fn the_wallet_grants_are_a_table_with_a_dialog_per_wallet() {
       words.iter().any(|text| text.contains("Allow this wallet")),
       "the dialog holds that wallet's switches: {words:?}"
    );
+   // The two groups are named for what a switch in them grants, not for the sentence a reader would
+   // have to infer it from: "Read permissions" and "Write permissions".
    assert!(
-      words.iter().any(|text| text.contains("What it may read")),
+      words.iter().any(|text| text.contains("Read permissions")),
       "and groups them: {words:?}"
+   );
+   assert!(
+      words.iter().any(|text| text.contains("Write permissions")),
+      "both of the wallet's sections are named: {words:?}"
    );
 
    // The tier is not drawn on a row any more: twenty of them read as noise. It is still said, on the
@@ -721,8 +899,11 @@ fn the_wallet_dialog_fits_and_scrolls() {
       let grant = profile.wallets.entry(address).or_default();
       grant.enabled = true;
       grant.caps.insert("wallet.write.send".to_owned());
+      // Enough entries that the body is genuinely taller than its ceiling: the switches above them
+      // alone do not overflow, so a fixture that only filled both allowlists proved nothing about
+      // the scroll once the rows were tightened.
       grant.tokens = TokenScope::Allowlist {
-         tokens: (0..12)
+         tokens: (0..40)
             .map(|index| TokenRef {
                chain: 1,
                address: Address::repeat_byte(index as u8 + 1),
@@ -744,16 +925,26 @@ fn the_wallet_dialog_fits_and_scrolls() {
       vec![accesskit_action(Action::Click, edit)],
    );
 
-   // The twelve tokens are in the tree, and the body that holds them is bounded: a dialog whose
-   // content simply grew would have pushed the first of them out of the window.
+   // The forty tokens are behind the section that holds them, and a closed disclosure draws none of
+   // its contents — so the one that overflows the body is the one that has to be opened first.
+   let risky = button_or_disclosure(&nodes, "Moving money");
+
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, risky)],
+   );
+
+   // The body that holds them is bounded: a dialog whose content simply grew would have pushed the
+   // first switch out of the window, which is what a wallet with both allowlists filled used to do.
    let words = spoken(&nodes);
    assert!(
       words.iter().any(|text| text.contains("Allow this wallet")),
       "the dialog's first control must still be there: {words:?}"
    );
 
-   // The dialog is one node, and its body scrolls rather than growing past the ceiling it is given:
-   // a wallet with both allowlists filled used to be taller than the screen it was drawn on.
+   // The dialog is one node, and its body scrolls rather than growing past the ceiling it is given.
    let dialogs = nodes.iter().filter(|(_, node)| node.role() == Role::Dialog).count();
    assert_eq!(
       dialogs,
@@ -762,11 +953,27 @@ fn the_wallet_dialog_fits_and_scrolls() {
       role_counts(&nodes)
    );
 
-   let bars = nodes.iter().filter(|(_, node)| node.role() == Role::ScrollBar).count();
+   // The body holds everything the wallet was granted, and it is bounded rather than grown: the
+   // forty tokens are in the tree even though they are a scrolling pass away. Neither the scrollbar
+   // nor the clipping is an accesskit node — the bounds egui reports are the ones before the
+   // `ScrollArea` clips them — so the presence of the last switch is what a tree can prove: a body
+   // that had grown without a ceiling is the shape that used to push it off the window.
+   let switches: Vec<&str> = nodes
+      .iter()
+      .filter(|(_, node)| node.role() == Role::CheckBox)
+      .filter_map(|(_, node)| node.label())
+      .collect();
+
+   // Five reads, two writes, and the seven that move money, plus the two that are not grants: the
+   // wallet's own switch and the agent's.
+   assert_eq!(
+      switches.len(),
+      18,
+      "the wallet's switches are all in the tree: {switches:?}"
+   );
    assert!(
-      bars > 0,
-      "its body scrolls: {:?}",
-      role_counts(&nodes)
+      switches.contains(&"Unshield") && switches.contains(&"Undelegate"),
+      "the last switches of the money section are reachable: {switches:?}"
    );
 }
 /// The two ceilings are rails with a question mark beside them, and neither is an unexplained number.
@@ -872,9 +1079,11 @@ fn a_question_mark_is_beside_the_control_it_explains() {
       .find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some("Private"))
       .expect("the Private switch");
 
+   // Every switch carries its own chip, named after the switch rather than all of them sharing one
+   // name: the one this assertion is about is the one beside Private.
    let chip = nodes
       .iter()
-      .find(|(_, node)| node.label() == Some("What this means"))
+      .find(|(_, node)| node.label() == Some("What Private may do"))
       .expect("the question mark beside it");
 
    let (_, switch) = private;

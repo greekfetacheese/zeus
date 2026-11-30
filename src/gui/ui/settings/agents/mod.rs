@@ -23,20 +23,43 @@ use crate::gui::ui::common::{q_mark, section_heading};
 use crate::utils::TimeStamp;
 use activity::Activity;
 use connect::ConnectPanel;
-use egui::{Align, FontId, Layout, RichText, Ui, vec2};
+use egui::{Align, FontId, Id, Order, RichText, Ui, vec2};
+use egui_elements::layout::CrossAlign;
+use egui_elements::visuals::ButtonVisuals;
 use egui_elements::{
-   Button, Checkbox, Indicator, IndicatorState, Label, SecureTextEdit, Slider, Tabs, Theme,
+   Button, Checkbox, Flex, Indicator, IndicatorState, Item, Label, Modal, SecureTextEdit, Slider,
+   Tabs, Theme,
 };
 use profile_editor::ProfileEditor;
 use wallet_grants::WalletGrants;
 use zeus_mcp::ServerHandle;
 
-/// The height of a control on this page.
+/// The height of a button on this page.
 ///
-/// One number, so a button, a field and a switch agree about how tall they are: the page is a column
-/// of rows a user reads down, and a row whose controls disagree about their height reads as a layout
-/// accident rather than as a set.
+/// One number, so every button agrees about how tall it is: the page is a column of rows a user reads
+/// down, and a row whose controls disagree about their height reads as a layout accident rather than as
+/// a set. The fields and the tab bar are taller on purpose, and say so where they are drawn.
 const CONTROL: f32 = 30.0;
+
+/// The height of a text field: a button's height, less the inset the field's own frame adds.
+///
+/// A field drawn at `CONTROL` sits its text on the same line as a button's label and still stands
+/// taller, so a row holding both reads top-heavy — the Rename button riding low beside the name it is
+/// renaming.
+const FIELD: f32 = CONTROL + 8.0;
+
+/// The height of the agent's bar of screens: one step up from a button, because a tab is a plate.
+const TAB: f32 = CONTROL + 10.0;
+
+/// The height of one row of agents: the button it holds, plus the air the frame paints around it.
+///
+/// The rows used to size themselves, so each was as tall as its own words happened to be and the list
+/// read as a stack of cards rather than as one column.
+const ROW: f32 = CONTROL + 14.0;
+
+/// The delete dialog's width: wide enough for the sentence that says what a delete costs to stay on
+/// one line, and no wider.
+const DELETE_DIALOG_WIDTH: f32 = 460.0;
 
 /// The rail's own width: wide enough that a percentage can be aimed at, and the same on both rows.
 const RAIL_WIDTH: f32 = 220.0;
@@ -162,6 +185,11 @@ impl AgentsUi {
 
       self.agents(ctx, handle, theme, ui);
 
+      // The delete question is the page's overlay, drawn over the list it was asked from and not
+      // between its rows. It is beside the agent's own screens rather than inside one, so a dialog
+      // stays up when the agent it names is the one whose screens are open behind it.
+      self.delete_dialog(ctx, theme, ui);
+
       let Some(id) = self.selected.clone() else {
          return;
       };
@@ -217,39 +245,56 @@ impl AgentsUi {
       theme: &Theme,
       ui: &mut Ui,
    ) {
-      ui.horizontal(|ui| {
-         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+      // One row: the light, the sentence that says in words what the light says in colour, and the
+      // brake pushed to the far edge. The row is a flex row so the three sit on one centre line —
+      // the light is 12 points, the sentence's line is taller, and a plain horizontal row would line
+      // their tops up instead.
+      Flex::row(ui.auto_id_with("agent_server_status"))
+         .gap(theme.spacing.sm)
+         .align_items(CrossAlign::Center)
+         .show(ui, |flex| {
+            let (state, sentence) = match server::running(server) {
+               Some(port) => (
+                  IndicatorState::On,
+                  format!("Listening on 127.0.0.1:{port}/mcp"),
+               ),
+               None => (
+                  IndicatorState::Off,
+                  "Starts by itself as soon as one agent exists".to_owned(),
+               ),
+            };
 
-         let (state, sentence) = match server::running(server) {
-            Some(port) => (
-               IndicatorState::On,
-               format!("Listening on 127.0.0.1:{port}/mcp"),
-            ),
-            None => (
-               IndicatorState::Off,
-               "Starts by itself as soon as one agent exists".to_owned(),
-            ),
-         };
+            flex.item(Item::new(), |ui| {
+               // The light carries the state; the sentence beside it says the same thing in words,
+               // because a colour alone is nothing to a reader and not much to anyone else either.
+               ui.add(Indicator::new(state).size(12.0).label(format!("Agent server: {sentence}")));
+            });
 
-         // The light carries the state; the sentence beside it says the same thing in words, because
-         // a colour alone is nothing to a reader and not much to anyone else either.
-         ui.add(Indicator::new(state).size(12.0).label(format!("Agent server: {sentence}")));
+            let text = RichText::new(sentence).size(theme.typography.normal);
+            let label = Label::text(text).wrap();
 
-         ui.add(Label::text(RichText::new(sentence).size(theme.typography.normal)).wrap());
+            flex.item(
+               Item::grow(1.0).align_content(CrossAlign::Start),
+               |ui| {
+                  ui.add(label);
+               },
+            );
 
-         if !ctx.agent_profiles.enabled_profiles().is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ctx.agent_profiles.enabled_profiles().is_empty() {
+               return;
+            }
+
+            flex.item(Item::new(), |ui| {
                let stop =
                   Button::new(RichText::new("Stop all agents").size(theme.typography.normal))
-                     .min_size(vec2(160.0, CONTROL))
+                     .min_size(vec2(170.0, CONTROL))
                      .label_align(Align::Center);
 
                if ui.add(stop).clicked() {
                   self.notice = Some(server::disconnect_all(ctx));
                }
             });
-         }
-      });
+         });
    }
 
    /// Every credential as one line, and the one control that opens it.
@@ -273,60 +318,80 @@ impl AgentsUi {
          };
 
          let frame = theme.frame1;
+         let row_width = AGENT_FRAME_WIDTH - frame.inner_margin.sum().x;
 
+         // One row per agent, all of one height and all laid out the same way: the switch that says
+         // whether the agent may connect, the sentence that says how much it holds, and the one control
+         // that opens it — on one centre line, with the control against the far edge.
          frame.show(ui, |ui| {
-            ui.set_width(AGENT_FRAME_WIDTH);
+            ui.set_width(row_width);
+            // One height for every row: a list whose rows are as tall as their own words reads as a
+            // stack of cards, and the control on the right sits at a different y on each of them.
+            ui.set_min_height(ROW);
 
-            ui.horizontal(|ui| {
-               ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+            Flex::row(ui.auto_id_with(("agent_row", &profile.id)))
+               .gap(theme.spacing.sm)
+               .align_items(CrossAlign::Center)
+               .show(ui, |flex| {
+                  let mut enabled = profile.enabled;
 
-               let mut enabled = profile.enabled;
+                  // The name rides on the switch, so the row's first control says which agent it is
+                  // for. It keeps its own width rather than growing: a switch that spans the row puts
+                  // its box in the middle of the frame and its name nowhere near the others'.
+                  flex.item(Item::new(), |ui| {
+                     let toggle = ui.add(Checkbox::new(
+                        &mut enabled,
+                        RichText::new(&label).size(theme.typography.normal),
+                     ));
 
-               // The name rides on the switch, so the row's first control says which agent it is for.
-               let toggle = ui.add(Checkbox::new(
-                  &mut enabled,
-                  RichText::new(&label).size(theme.typography.normal),
-               ));
+                     let off =
+                        "Off means every request that carries this agent's token is refused.";
 
-               let off = "Off means every request that carries this agent's token is refused.";
+                     ui.ctx().accesskit_node_builder(toggle.id, |node| {
+                        node.set_label(format!("{label} may connect"));
+                        node.set_description(off);
+                     });
 
-               ui.ctx().accesskit_node_builder(toggle.id, |node| {
-                  node.set_label(format!("{label} may connect"));
-                  node.set_description(off);
-               });
+                     if toggle.changed() {
+                        // The kill switch is not a grant: it takes effect now, so the server refuses
+                        // the next request. Whatever the page still holds is written first, so the two
+                        // cannot disagree.
+                        self.flush(ctx, handle);
+                        ctx.agent_profiles.set_enabled(&profile.id, enabled);
 
-               if toggle.changed() {
-                  // The kill switch is not a grant: it takes effect now, so the server refuses the next
-                  // request. Whatever the page still holds is written first, so the two cannot disagree.
-                  self.flush(ctx, handle);
-                  ctx.agent_profiles.set_enabled(&profile.id, enabled);
-
-                  self.notice = Some(match enabled {
-                     true => format!("{label} may connect again."),
-                     false => format!("{label} may no longer connect."),
+                        self.notice = Some(match enabled {
+                           true => format!("{label} may connect again."),
+                           false => format!("{label} may no longer connect."),
+                        });
+                     }
                   });
-               }
 
-               ui.add(Label::text(RichText::new(summary).size(theme.typography.small)).wrap());
+                  // What the agent holds is the second column of every row, so a reader scanning the
+                  // list compares the same thing on each line instead of hunting for it.
+                  let text = RichText::new(&summary).size(theme.typography.small);
+                  let label = Label::text(text).wrap();
 
-               ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                  let selected = self.selected == Some(profile.id.clone());
-                  let label = if selected { "Close" } else { "Open" };
+                  flex.item(
+                     Item::grow(1.0).align_content(CrossAlign::Start),
+                     |ui| {
+                        ui.add(label);
+                     },
+                  );
 
-                  let open = Button::new(RichText::new(label).size(theme.typography.normal))
-                     .min_size(vec2(90.0, CONTROL))
-                     .label_align(Align::Center);
+                  flex.item(Item::new(), |ui| {
+                     let selected = self.selected == Some(profile.id.clone());
+                     let name = if selected { "Close" } else { "Open" };
 
-                  if ui.add(open).clicked() {
-                     self.select(ctx, handle, profile, selected);
-                  }
+                     let open = Button::new(RichText::new(name).size(theme.typography.normal))
+                        .min_size(vec2(96.0, CONTROL))
+                        .label_align(Align::Center);
+
+                     if ui.add(open).clicked() {
+                        self.select(ctx, handle, profile, selected);
+                     }
+                  });
                });
-            });
          });
-
-         if self.confirm_delete == Some(profile.id.clone()) {
-            self.delete_block(ctx, handle, profile, theme, ui);
-         }
       }
 
       ui.add_space(theme.spacing.xs);
@@ -346,6 +411,8 @@ impl AgentsUi {
 
       let mut index = self.tab.index();
 
+      // Fixed widths rather than content-sized plates: the four words have four different lengths,
+      // and a bar that resizes itself as the selection moves is a bar that jumps under the pointer.
       Tabs::new(
          ("agent_screens", &profile.id),
          &mut index,
@@ -353,7 +420,8 @@ impl AgentsUi {
       )
       .fill_width(false)
       .text_size(theme.typography.normal)
-      .height(CONTROL + 6.0)
+      .height(TAB)
+      .gap(theme.spacing.xs)
       .show(ui);
 
       self.tab = Tab::at(index);
@@ -486,41 +554,50 @@ impl AgentsUi {
 
       let mut renamed = false;
 
-      ui.horizontal(|ui| {
-         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+      // A field is taller than a button — its own frame insets the text — so the row is cross-aligned
+      // rather than left at the top, which is what left the Rename button riding low beside the name.
+      Flex::row(ui.auto_id_with(("agent_name", &profile.id)))
+         .gap(theme.spacing.sm)
+         .align_items(CrossAlign::Center)
+         .show(ui, |flex| {
+            flex.item(Item::new(), |ui| {
+               let label = ui.label(RichText::new("Name").size(theme.typography.normal));
+               ui.ctx().accesskit_node_builder(label.id, |node| node.set_hidden());
+            });
 
-         let label = ui.label(RichText::new("Name").size(theme.typography.normal));
-         ui.ctx().accesskit_node_builder(label.id, |node| node.set_hidden());
+            flex.item(Item::new(), |ui| {
+               ui.add(
+                  SecureTextEdit::singleline(&mut self.rename)
+                     .accessible_name("Profile name")
+                     .hint_text("Profile name")
+                     .desired_width(280.0)
+                     .min_size(vec2(280.0, FIELD))
+                     .font(FontId::proportional(theme.typography.normal)),
+               );
+            });
 
-         // The field, the button beside it and every other control on the page share one height, so
-         // a row reads as one line rather than as three widgets of three sizes.
-         ui.add(
-            SecureTextEdit::singleline(&mut self.rename)
-               .accessible_name("Profile name")
-               .hint_text("Profile name")
-               .desired_width(260.0)
-               .min_size(vec2(260.0, CONTROL))
-               .font(FontId::proportional(theme.typography.normal)),
-         );
+            flex.item(Item::new(), |ui| {
+               let rename = Button::new(RichText::new("Rename").size(theme.typography.normal))
+                  .min_size(vec2(100.0, CONTROL))
+                  .label_align(Align::Center);
 
-         let rename = Button::new(RichText::new("Rename").size(theme.typography.normal))
-            .min_size(vec2(100.0, CONTROL))
-            .label_align(Align::Center);
+               if !ui.add(rename).clicked() {
+                  return;
+               }
 
-         if ui.add(rename).clicked() {
-            let name = self.rename.trim().to_owned();
+               let name = self.rename.trim().to_owned();
 
-            if name.is_empty() || name == profile.label {
-               self.notice = Some("The name is unchanged.".to_owned());
+               if name.is_empty() || name == profile.label {
+                  self.notice = Some("The name is unchanged.".to_owned());
 
-               return;
-            }
+                  return;
+               }
 
-            profile.label = name;
-            renamed = true;
-            self.notice = Some("Profile renamed.".to_owned());
-         }
-      });
+               profile.label = name;
+               renamed = true;
+               self.notice = Some("Profile renamed.".to_owned());
+            });
+         });
 
       renamed
    }
@@ -555,56 +632,109 @@ impl AgentsUi {
       });
    }
 
-   /// The second press a delete needs, and the sentence that says what it costs.
-   fn delete_block(
-      &mut self,
-      ctx: &mut ZeusContext,
-      _handle: &ZeusCtx,
-      profile: &AgentProfile,
-      theme: &Theme,
-      ui: &mut Ui,
-   ) {
-      let sentence = format!(
-         "Delete {}? Its token stops working immediately.",
-         profile.label
-      );
+   /// The dialog a delete asks in, drawn by the window after its page.
+   ///
+   /// The question used to be drawn into the list itself, between two rows and under them, so asking
+   /// it pushed the page down by the height of a paragraph and a pair of buttons and shoved every row
+   /// below the one being deleted out of place. A question about one row belongs over the page, not in
+   /// it.
+   fn delete_dialog(&mut self, ctx: &mut ZeusContext, theme: &Theme, ui: &mut Ui) {
+      let Some(id) = self.confirm_delete.clone() else {
+         return;
+      };
 
-      let text = RichText::new(sentence).size(theme.typography.normal);
-      let label = Label::text(text).wrap();
-      ui.add(label);
+      let Some(profile) = ctx.agent_profiles.profile(&id) else {
+         // The profile went away under the question — a delete from another pass, an import.
+         self.confirm_delete = None;
 
-      ui.horizontal(|ui| {
-         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+         return;
+      };
 
-         let yes = Button::new(RichText::new("Delete for good").size(theme.typography.normal))
-            .min_size(vec2(150.0, CONTROL))
-            .label_align(Align::Center);
+      let mut open = true;
+      let mut deleted = false;
 
-         if ui.add(yes).clicked() {
-            ctx.agent_profiles.remove(&profile.id);
+      let heading = RichText::new("Delete this agent?").size(theme.typography.heading);
+      let subtitle = RichText::new(&profile.label).size(theme.typography.normal);
+      let frame = theme.window_frame.fill(theme.frame1.fill);
 
-            // The profile is gone, so its draft has nothing left to write.
-            if self.draft.as_ref().is_some_and(|draft| draft.id == profile.id) {
-               self.draft = None;
-               self.edited = false;
+      Modal::new(Id::unique("agent_delete_confirm"), &mut open)
+         .backdrop_order(Order::Middle)
+         .content_order(Order::Foreground)
+         .heading(heading)
+         .subtitle(subtitle)
+         .accessible_name(format!("Delete {}", profile.label))
+         .header_separator(false)
+         .center_header(true)
+         .closable(false)
+         .close_on_backdrop(false)
+         .close_on_escape(true)
+         .max_width(DELETE_DIALOG_WIDTH)
+         .frame(frame)
+         .show(ui.ctx(), |ui| {
+            ui.set_width(DELETE_DIALOG_WIDTH - theme.frame1.inner_margin.sum().x);
+
+            ui.horizontal(|ui| {
+               ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+
+               let consequence = RichText::new(
+                  "Its token stops working immediately, and everything it was granted is removed.",
+               )
+               .size(theme.typography.normal)
+               .color(theme.colors.warning);
+
+               let text = ui.add(Label::text(consequence).wrap());
+
+               ui.ctx().accesskit_node_builder(text.id, |node| node.set_hidden());
+            });
+
+            ui.add_space(theme.spacing.md);
+
+            let size = vec2(
+               (ui.available_width() - theme.spacing.md) * 0.5,
+               CONTROL + 4.0,
+            );
+
+            // The safe answer is drawn first — the left half of the pair — so the one a reader lands
+            // on by Tab is the one that keeps the agent.
+            let keep = Button::new(RichText::new("Keep agent").size(theme.typography.normal))
+               .min_size(size)
+               .label_align(Align::Center);
+
+            if ui.add(keep).clicked() {
+               self.confirm_delete = None;
             }
 
-            if self.selected == Some(profile.id.clone()) {
-               self.selected = None;
+            ui.spacing_mut().item_spacing.y = theme.spacing.sm;
+
+            let delete = Button::new(RichText::new("Delete agent").size(theme.typography.normal))
+               .visuals(danger_visuals(theme))
+               .min_size(size)
+               .label_align(Align::Center);
+
+            if ui.add(delete).clicked() {
+               deleted = true;
             }
+         });
 
-            self.confirm_delete = None;
-            self.notice = Some(format!("{} was deleted.", profile.label));
+      if deleted {
+         ctx.agent_profiles.remove(&profile.id);
+
+         // The profile is gone, so its draft has nothing left to write.
+         if self.draft.as_ref().is_some_and(|draft| draft.id == profile.id) {
+            self.draft = None;
+            self.edited = false;
          }
 
-         let keep = Button::new(RichText::new("Keep").size(theme.typography.normal))
-            .min_size(vec2(90.0, CONTROL))
-            .label_align(Align::Center);
-
-         if ui.add(keep).clicked() {
-            self.confirm_delete = None;
+         if self.selected == Some(profile.id.clone()) {
+            self.selected = None;
          }
-      });
+
+         self.notice = Some(format!("{} was deleted.", profile.label));
+      }
+
+      if !open {
+         self.confirm_delete = None;
+      }
    }
 
    /// The token, once: it is the only time Zeus has it.
@@ -709,6 +839,24 @@ impl AgentsUi {
    }
 }
 
+/// A button's chrome in the error colour, for the one press on a page that cannot be taken back.
+///
+/// Not a new visual style: the whole set is derived from the theme's own button chrome, so a theme
+/// that changes the corner radius or the shadow still reaches this button, and the only thing this
+/// function decides is that it is drawn in the colour of a consequence.
+fn danger_visuals(theme: &Theme) -> ButtonVisuals {
+   let visuals = theme.button_visuals();
+   let error = theme.colors.error;
+
+   ButtonVisuals {
+      text: error,
+      border: egui::Stroke::new(1.0, error),
+      border_hover: egui::Stroke::new(1.0, error),
+      border_click: egui::Stroke::new(1.0, error),
+      ..visuals
+   }
+}
+
 /// A percentage setting on the crate's own rail, with the number beside it.
 ///
 /// One rail and one number, so the two ceilings read as the same kind of thing — a bound a user moves —
@@ -733,10 +881,6 @@ pub(super) fn percent_slider(
 
       ui.ctx().accesskit_node_builder(text.id, |node| node.set_hidden());
 
-      // Fixed decimals rather than a maximum, so the number beside the rail keeps one width for the
-      // whole drag. A cell that widens when the number does makes the crate's own row re-measure
-      // mid-drag, and the pass that places it then puts the rail at the row's far edge: the pointer
-      // reads near zero and the slider snaps to the floor.
       let slider = ui.add(
          Slider::new(&mut percent, 0.0..=f64::from(ceiling_bps) / 100.0)
             .step_by(0.05)

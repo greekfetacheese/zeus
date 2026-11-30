@@ -18,12 +18,18 @@ use crate::core::agent::{
    capability,
 };
 use crate::gui::ui::common::{describe, q_mark};
-use egui::{Align, CollapsingHeader, FontId, RichText, Sense, Ui, vec2};
+use egui::{Align, CollapsingHeader, FontId, Response, RichText, Sense, Ui, vec2};
 use egui_elements::{Button, Checkbox, ComboBox, Label, Radio, SecureTextEdit, Theme};
 use std::collections::HashMap;
 use std::str::FromStr;
 use zeus_eth::alloy_primitives::Address;
 use zeus_eth::types::ChainId;
+
+/// The width of the column the Tokens and NFTs labels sit in, so the two rows' radios line up.
+const SCOPE_LABEL_WIDTH: f32 = 56.0;
+
+/// The height of one of those rows: tall enough for a radio's plate and its label.
+const ROW: f32 = 26.0;
 
 /// What the price-impact ceiling is for, in one sentence a reader can act on.
 const PRICE_IMPACT_TIP: &str = "How much of a price impact the agent should tolerate in a swap. \
@@ -35,9 +41,17 @@ const TRANSFER_FEE_TAX_TIP: &str =
 This applies to the folowing actions: Send, Shield/Unshield and Bridge.";
 
 /// What the two moving sections hold, in words rather than tier numbers.
-const MOVE_TIP: &str =
-   "Sending and trading move money out of this wallet. Delegating lets the agent
-hand control of this wallet to someone else.";
+const MOVE_TIP: &str = "Sending and trading move money out of this wallet.";
+
+/// What the read section is: the four things an agent can learn about this wallet without changing it.
+const WALLET_READ_TIP: &str = "Reading asks the chain about this wallet: what it holds, what it has \
+    done, what it has approved, and who the addresses belong to. Nothing here changes anything, so \
+    every switch in this section can be on at once.";
+
+/// What the write section is, and the one guarantee it does not give.
+const WALLET_WRITE_TIP: &str = "Writing changes this wallet's own state without moving anything out \
+    of it: which tokens and NFTs its portfolio lists, whether an approval is revoked, and whether its \
+    delegation is handed back to its own key. None of these can send funds or trade them.";
 
 /// A capability the user asked for once, waiting for the second press.
 ///
@@ -126,7 +140,6 @@ impl ProfileEditor {
       let mut edited = Edited::default();
 
       let normal = theme.typography.normal;
-      let small = theme.typography.small;
 
       let intro = "What this agent may read and change in the app itself. These are not tied to a wallet, \
           so a write here is a write for every wallet.";
@@ -158,27 +171,32 @@ impl ProfileEditor {
 
          let text = switch_name(cap);
 
-         let response = ui.add(Checkbox::new(
-            &mut on,
-            RichText::new(&text).size(theme.typography.normal),
-         ));
+         // One line per switch, and the sentence behind it on the chip beside it: a paragraph under
+         // every warning pushed the rest of the section off the bottom of the window, and the two
+         // switches a screen owns ended up further apart than the sections themselves.
+         let (response, chip) = switch_row(
+            ui,
+            ("agent_screen_switch", cap.name),
+            theme,
+            capability_sentence(cap.name, cap.tier),
+            |ui| {
+               ui.add(Checkbox::new(
+                  &mut on,
+                  RichText::new(&text).size(theme.typography.normal),
+               ))
+            },
+         );
 
-         // The name says which capability a switch grants; the tier says how far it reaches, which is
-         // the part a reader needs and a sighted user gets from the sentence under a consequential one.
+         // The name says which capability a switch grants; the tier says how far it reaches.
          describe(
             ui,
             &response,
             format!("{text} · tier {}", cap.tier.level()),
          );
 
-         if let Some(sentence) = badge_sentence(cap.name) {
-            ui.ctx()
-               .accesskit_node_builder(response.id, |node| node.set_description(sentence));
-
-            let text = RichText::new(sentence).size(small);
-            let label = Label::text(text).wrap();
-            ui.add(label);
-         }
+         ui.ctx().accesskit_node_builder(chip.id, |node| {
+            node.set_label(format!("What {text} may do"));
+         });
 
          if response.changed() && self.toggle(profile, cap.name, None, on) {
             edited.changed = true;
@@ -194,18 +212,22 @@ impl ProfileEditor {
 
       let sentence = "When on, a granted action opens Zeus's own confirmation window instead of running on its own.";
 
-      let row = ui.add(Checkbox::new(
-         &mut confirm_each,
-         RichText::new("Ask before every action").size(theme.typography.normal),
-      ));
+      // The sentence rides on the chip beside the switch, not on a line under it: this row sits at the
+      // top of the Wallets screen, and the paragraph was the first thing a reader had to get past.
+      let (row, chip) = switch_row(ui, "agent_confirm_each", theme, sentence, |ui| {
+         ui.add(Checkbox::new(
+            &mut confirm_each,
+            RichText::new("Ask before every action").size(theme.typography.normal),
+         ))
+      });
 
       ui.ctx().accesskit_node_builder(row.id, |node| {
          node.set_description(sentence);
       });
 
-      let text = RichText::new(sentence).size(theme.typography.small);
-      let label = Label::text(text).wrap();
-      ui.add(label);
+      ui.ctx().accesskit_node_builder(chip.id, |node| {
+         node.set_label("What asking before every action means");
+      });
 
       if !row.changed() {
          return false;
@@ -284,8 +306,9 @@ impl ProfileEditor {
       ui.add_space(theme.spacing.sm);
 
       let sentence = format!(
-         "{} is a tier 3 grant: it moves value and is hard to undo. Press Grant it to allow it.",
-         words(&name)
+         "{} is a tier 3 grant: it changes what this wallet cannot take back on its own. Press Grant it \
+          to allow it.",
+         grant_name(&name)
       );
 
       let text = RichText::new(sentence).size(theme.typography.normal);
@@ -301,7 +324,7 @@ impl ProfileEditor {
 
          if ui.add(grant).clicked() {
             apply(profile, &name, address, true);
-            notice = Some(format!("Granted {}.", words(&name)));
+            notice = Some(format!("Granted {}.", grant_name(&name)));
          }
 
          let cancel = Button::new(RichText::new("Cancel").size(theme.typography.normal))
@@ -333,9 +356,10 @@ impl ProfileEditor {
 
       let enabled = profile.wallets.get(&address).is_some_and(|grant| grant.enabled);
 
-      ui.add_space(theme.spacing.md);
-
       {
+         // One pitch for the whole dialog: a switch and its question mark are one line, and two
+         // switches are further apart than a switch and its own chip. The old pair — xl below every
+         // switch, xs beside it — read as a paragraph of checkboxes rather than as a list.
          ui.spacing_mut().item_spacing = vec2(theme.spacing.sm, theme.spacing.xs);
 
          let mut allow = enabled;
@@ -364,7 +388,8 @@ impl ProfileEditor {
                profile,
                address,
                RiskTier::Read,
-               "What it may read",
+               "Read permissions",
+               WALLET_READ_TIP,
                theme,
                ui,
             ) {
@@ -375,7 +400,8 @@ impl ProfileEditor {
                profile,
                address,
                RiskTier::Low,
-               "What it may do",
+               "Write permissions",
+               WALLET_WRITE_TIP,
                theme,
                ui,
             ) {
@@ -405,28 +431,27 @@ impl ProfileEditor {
                      q_mark(ui, theme, MOVE_TIP);
                   });
 
-                  let hint =
-                     "Each one runs as soon as the agent asks, unless Ask before every action is on.";
-                  let text = RichText::new(hint).size(theme.typography.small);
-                  let label = Label::text(text).wrap();
-                  ui.add(label);
-
                   if self.capabilities(
                      profile,
                      address,
                      RiskTier::Money,
                      "Out of this wallet",
+                     MOVE_TIP,
                      theme,
                      ui,
                   ) {
                      risky = true;
                   }
 
+                  // Handing the account back to its own key is the one delegation change an agent
+                  // may make — it is a write to the wallet, not a handover of it — so it stands with
+                  // the switches that change something instead of in a section of its own.
                   if self.capabilities(
                      profile,
                      address,
                      RiskTier::Critical,
-                     "Hands over control",
+                     "Wallet",
+                     MOVE_TIP,
                      theme,
                      ui,
                   ) {
@@ -455,6 +480,7 @@ impl ProfileEditor {
       address: Address,
       tier: RiskTier,
       heading: &'static str,
+      section_tip: &'static str,
       theme: &Theme,
       ui: &mut Ui,
    ) -> bool {
@@ -469,8 +495,27 @@ impl ProfileEditor {
 
       let mut changed = false;
 
-      ui.add_space(theme.spacing.sm);
-      ui.label(RichText::new(heading).size(theme.typography.large));
+      ui.add_space(theme.spacing.lg);
+
+      // The section's meaning rides on its own heading rather than in a paragraph under it: a reader
+      // who wants to know what the section covers asks its question mark, and the four lines that
+      // paragraph cost the dialog stay empty. The row's own chip keeps the plain name, so a test —
+      // and a reader — can tell the one that explains the section from the one that explains a switch.
+      ui.horizontal(|ui| {
+         ui.spacing_mut().item_spacing.x = theme.spacing.xs;
+
+         ui.label(RichText::new(heading).size(theme.typography.large));
+
+         let chip = q_mark(ui, theme, section_tip);
+
+         // Named after the section it explains, not "What this means": a dialog of twenty chips with
+         // one name is a list a reader has to walk to compare.
+         ui.ctx().accesskit_node_builder(chip.id, |node| {
+            node.set_label(format!("What {heading} covers"));
+         });
+      });
+
+      ui.add_space(theme.spacing.xs);
 
       for cap in caps {
          let granted =
@@ -478,38 +523,36 @@ impl ProfileEditor {
 
          let mut on = granted;
 
-         let text = words(cap.name);
+         let text = grant_name(cap.name);
 
          // The sentence a capability carries is what it exposes, and a line under every switch is how
          // the page became a wall of prose: it rides on the question mark beside the switch. The two
          // are one row, because every direct child of a vertical `Ui` gets a row of its own — the
          // chip alone on a line under the switch was that rule, not a spacing problem.
-         let response = ui
-            .horizontal(|ui| {
-               ui.spacing_mut().item_spacing.x = theme.spacing.xs;
-
-               let response = ui.add(Checkbox::new(
+         let (response, chip) = switch_row(
+            ui,
+            ("agent_wallet_switch", cap.name, address),
+            theme,
+            capability_sentence(cap.name, tier),
+            |ui| {
+               ui.add(Checkbox::new(
                   &mut on,
                   RichText::new(&text).size(theme.typography.normal),
-               ));
+               ))
+            },
+         );
 
-               match badge_sentence(cap.name) {
-                  Some(sentence) => {
-                     ui.ctx()
-                        .accesskit_node_builder(response.id, |node| node.set_description(sentence));
+         describe(
+            ui,
+            &response,
+            format!("{text} · tier {}", cap.tier.level()),
+         );
 
-                     q_mark(ui, theme, sentence);
-                  }
-                  None => describe(
-                     ui,
-                     &response,
-                     format!("{text} · tier {}", cap.tier.level()),
-                  ),
-               }
-
-               response
-            })
-            .inner;
+         // The chip is a second control for the same switch, so it is named after what it explains:
+         // twenty of them all called "What this means" is a list a reader has to walk to compare.
+         ui.ctx().accesskit_node_builder(chip.id, |node| {
+            node.set_label(format!("What {text} may do"));
+         });
 
          if response.changed() && self.toggle(profile, cap.name, Some(address), on) {
             changed = true;
@@ -540,19 +583,23 @@ impl ProfileEditor {
       let choice = token_choice(&tokens);
       let mut picked = choice;
 
+      // The label is a cell of its own, so "Tokens" and "NFTs" start at the same x and the three
+      // radios of each row start at the same x as each other. Left to a plain horizontal row, the
+      // second row's radios shifted right by the width of the first row's label.
       ui.horizontal(|ui| {
-         ui.add(Label::text(RichText::new("Tokens").size(theme.typography.normal)).wrap());
+         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+
+         let label = Label::text(RichText::new("Tokens").size(theme.typography.normal)).wrap();
+
+         ui.allocate_ui(vec2(SCOPE_LABEL_WIDTH, ROW), |ui| {
+            ui.add(label);
+         });
 
          // Every scope says what it belongs to, because three radios named Nothing, Everything and
          // Only these are the same words for tokens and for NFTs.
-         let radio = Radio::new(&mut picked, 0, "No token");
-         ui.add(radio);
-
-         let radio = Radio::new(&mut picked, 1, "Every token");
-         ui.add(radio);
-
-         let radio = Radio::new(&mut picked, 2, "Only these tokens");
-         ui.add(radio);
+         ui.add(Radio::new(&mut picked, 0, "No token"));
+         ui.add(Radio::new(&mut picked, 1, "Every token"));
+         ui.add(Radio::new(&mut picked, 2, "Only these tokens"));
       });
 
       if picked != choice {
@@ -565,16 +612,6 @@ impl ProfileEditor {
          changed = true;
       }
 
-      if matches!(
-         profile.wallets.get(&address).map(|grant| grant.tokens.clone()),
-         Some(TokenScope::All)
-      ) {
-         let text =
-            RichText::new("Every token in this wallet may leave it.").size(theme.typography.small);
-         let label = Label::text(text).wrap();
-         ui.add(label);
-      }
-
       let nfts = profile
          .wallets
          .get(&address)
@@ -584,19 +621,22 @@ impl ProfileEditor {
       let choice = nft_choice(&nfts);
       let mut picked = choice;
 
-      ui.add_space(theme.spacing.sm);
-
       ui.horizontal(|ui| {
-         ui.add(Label::text(RichText::new("NFTs").size(theme.typography.normal)).wrap());
+         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
 
-         let radio = Radio::new(&mut picked, 0, "No NFT");
-         ui.add(radio);
+         let label = Label::text(RichText::new("NFTs").size(theme.typography.normal)).wrap();
 
-         let radio = Radio::new(&mut picked, 1, "Every NFT");
-         ui.add(radio);
+         ui.allocate_ui(vec2(SCOPE_LABEL_WIDTH, ROW), |ui| {
+            ui.add(label);
+         });
 
-         let radio = Radio::new(&mut picked, 2, "Only these collections");
-         ui.add(radio);
+         ui.add(Radio::new(&mut picked, 0, "No NFT"));
+         ui.add(Radio::new(&mut picked, 1, "Every NFT"));
+         ui.add(Radio::new(
+            &mut picked,
+            2,
+            "Only these collections",
+         ));
       });
 
       if picked != choice {
@@ -992,6 +1032,60 @@ fn chain_name(chain: u64) -> String {
    match ChainId::new(chain) {
       Ok(chain) => chain.name().to_owned(),
       Err(_) => format!("chain {chain}"),
+   }
+}
+
+/// One switch and the question mark that says what it covers, on one line.
+///
+/// The chip is a direct child of a vertical `Ui` otherwise, and every direct child of a vertical `Ui`
+/// gets a row of its own — which is what put it under the switch rather than beside it. The row is a
+/// plain `ui.horizontal`, whose layout is already `left_to_right(Align::Center)`, so the two are laid
+/// out and placed in the same pass: the flex row used elsewhere on this page measures in a sizing pass
+/// and places on the next, which is one frame too many for a chip that has to sit on a switch's line.
+fn switch_row(
+   ui: &mut Ui,
+   _salt: impl std::hash::Hash + std::fmt::Debug,
+   theme: &Theme,
+   says: &'static str,
+   switch: impl FnOnce(&mut Ui) -> Response,
+) -> (Response, Response) {
+   ui.horizontal(|ui| {
+      ui.spacing_mut().item_spacing.x = theme.spacing.xs;
+
+      let switch = switch(ui);
+      let chip = q_mark(ui, theme, says);
+
+      (switch, chip)
+   })
+   .inner
+}
+
+/// The word on a wallet's switch for a capability.
+///
+/// The verb is the section's, not the row's: a switch under "Read permissions" says `Private`, not
+/// `Read private`, and one under "Write permissions" says "Notes merge". Only the two verbs that read
+/// alike in a sentence are spelled out — a delegation is *removed*, so the switch that carries it says
+/// so rather than claiming the agent may hand the wallet to someone.
+fn grant_name(name: &str) -> String {
+   match name {
+      "wallet.write.delegate" => "Undelegate".to_owned(),
+      _ => words(name),
+   }
+}
+
+/// The sentence a capability states: the warning it carries when it has one, and what the switch
+/// covers when it does not.
+fn capability_sentence(name: &str, tier: RiskTier) -> &'static str {
+   match badge_sentence(name) {
+      Some(sentence) => sentence,
+      None => match tier {
+         RiskTier::Read => "Reads this wallet from the chain. It changes nothing.",
+         RiskTier::Low => "Changes what Zeus shows for this wallet. It moves no value.",
+         RiskTier::Money => "Moves value out of this wallet. It cannot be undone from here.",
+         RiskTier::Critical => {
+            "Changes something this wallet otherwise cannot take back. Turning it on is asked again."
+         }
+      },
    }
 }
 

@@ -29,8 +29,15 @@ const ROW: f32 = CONTROL + 16.0;
 const COLUMN_GAP: f32 = 24.0;
 
 /// The dialog's width, and the ceiling its body scrolls under.
-const MODAL_WIDTH: f32 = 560.0;
-const MODAL_BODY_HEIGHT: f32 = 460.0;
+///
+/// Wider than the first cut, because a wallet's dialog is a list of switches whose sentences ride on
+/// chips beside them: at 560 the "Only these collections" row wrapped, and the section a reader was
+/// comparing against the one above it moved as the words did.
+const MODAL_WIDTH: f32 = 720.0;
+
+/// The body's ceiling. The dialog is a fraction of the window it is drawn on, so a laptop screen and a
+/// large one both get a body that scrolls rather than a dialog taller than the screen.
+const MODAL_BODY_HEIGHT: f32 = 520.0;
 
 /// What a wallet's row says the grant is, in one line.
 struct Row {
