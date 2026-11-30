@@ -1883,6 +1883,7 @@ impl crate::ui::UiHost for CountingHost {
    fn release_confirm(&self) {}
 
    fn notify_pending(&self, _title: &str, _kind: crate::tx::notification::NotificationType) {}
+   fn dismiss_pending(&self) {}
 
    fn notify_mined(
       &self,

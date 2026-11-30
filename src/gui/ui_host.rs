@@ -131,6 +131,13 @@ impl UiHost for GuiHost {
       });
    }
 
+   fn dismiss_pending(&self) {
+      SHARED_GUI.write(|gui| {
+         gui.notification.reset();
+         gui.request_repaint();
+      });
+   }
+
    fn notify_mined(
       &self,
       title: &str,

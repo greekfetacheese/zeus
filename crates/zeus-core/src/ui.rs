@@ -112,6 +112,12 @@ pub trait UiHost: Send + Sync + 'static {
    fn take_confirm(&self) -> Option<bool>;
    fn release_confirm(&self);
    fn notify_pending(&self, title: &str, kind: NotificationType);
+
+   /// Close a notification that was opened as a spinner and never replaced.
+   ///
+   /// A pending notification has no timer of its own — it is replaced by the mined one, or dismissed by
+   /// the user. A flow that fails between the two would otherwise leave a spinner on screen for good.
+   fn dismiss_pending(&self);
    fn notify_mined(
       &self,
       title: &str,
@@ -208,6 +214,7 @@ impl UiHost for NoUi {
    fn release_confirm(&self) {}
 
    fn notify_pending(&self, _title: &str, _kind: NotificationType) {}
+   fn dismiss_pending(&self) {}
 
    fn notify_mined(
       &self,

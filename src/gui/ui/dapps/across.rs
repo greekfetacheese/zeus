@@ -1522,14 +1522,23 @@ pub(crate) async fn across_bridge(
       gui.request_repaint();
    });
 
-   wait_for_fill(
+   let filled = wait_for_fill(
       ctx.clone(),
       dest_chain,
       recipient,
       from_block,
       deadline,
    )
-   .await?;
+   .await;
+
+   // The window that said "waiting for the funds" is closed whichever way the wait ended: it is the
+   // last thing this flow opened, and nothing after it resets the spinner.
+   SHARED_GUI.write(|gui| {
+      gui.loading_window.reset();
+      gui.request_repaint();
+   });
+
+   filled?;
 
    // update the recipients balance if needed
    let exists = ctx.wallet_exists(recipient);

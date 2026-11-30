@@ -315,6 +315,55 @@ pub fn default_gas_limit(gas_used: u64) -> u64 {
    gas_used * 15 / 10
 }
 
+/// Clears the two windows a send opens for itself, on every exit path.
+///
+/// `send_transaction` opens a loading spinner and, once the user has confirmed, a pending notification
+/// with no timer of its own. A send that then fails — a node refusal, an insufficient balance, a locked
+/// vault — used to return through `?` and leave both on screen: the spinner said "Sending your
+/// transaction…" over a transaction that was never sent, and the notification stayed pending forever
+/// because only the mined one replaces it. A guard rather than a reset at each exit point, for the same
+/// reason the confirmation claim is one: the paths that need it are exactly the ones that are easy to
+/// miss, and a dropped future has to clear them too.
+struct SendWindows {
+   /// Set once the windows have become someone else's to close: the mined notification replaces the
+   /// pending one, and the spinner is reset beside it.
+   handed_over: bool,
+}
+
+impl SendWindows {
+   /// Open the spinner a send starts with.
+   fn open(message: &str) -> Self {
+      ui::host().open_loading(message);
+      ui::host().request_repaint();
+
+      Self { handed_over: false }
+   }
+
+   /// Say that what is on screen is now the mined notification, which closes itself.
+   fn hand_over(&mut self) {
+      self.handed_over = true;
+   }
+
+   /// Whether the windows still belong to this send when it ends.
+   ///
+   /// The whole of the guard's decision, kept apart from the host calls so it can be tested: a send that
+   /// handed over to the mined notification must not clear it, and one that ended any other way must.
+   fn owns_windows(&self) -> bool {
+      !self.handed_over
+   }
+}
+
+impl Drop for SendWindows {
+   fn drop(&mut self) {
+      if !self.owns_windows() {
+         return;
+      }
+
+      ui::host().dismiss_pending();
+      ui::host().reset_loading();
+   }
+}
+
 /// Releases the confirmation window's claim when the flow holding it ends.
 ///
 /// A drop guard rather than a call at each exit point: `confirm_tx` must hand the
@@ -832,8 +881,9 @@ pub async fn send_transaction(
       watch,
    } = req;
 
-   ui::host().open_loading("Sending your transaction…");
-   ui::host().request_repaint();
+   // Held for the whole call: the spinner and the pending notification this send raises are cleared by
+   // the guard's drop, whichever way the call ends.
+   let mut windows = SendWindows::open("Sending your transaction…");
 
    let client = ctx.get_client_manager();
 
@@ -1008,6 +1058,10 @@ pub async fn send_transaction(
 
    record_and_notify(ctx.clone(), chain, from, &outcome)?;
 
+   // Only now is the mined notification the thing on screen: it closes itself, so the guard must not
+   // clear it. A `record_and_notify` that fails leaves this unset, and the guard clears both windows.
+   windows.hand_over();
+
    Ok((receipt, outcome.tx_rich))
 }
 
@@ -1139,6 +1193,29 @@ mod tests {
    };
    use std::collections::BTreeSet;
    use zeus_eth::alloy_primitives::{address, hex};
+
+   /// The bug: a send that failed after opening its windows left "Sending your transaction…" and a
+   /// spinner notification on screen for good. Every early return skipped both resets, because the only
+   /// thing that ever cleared them was the mined notification, which a failed send never reaches.
+   #[test]
+   fn a_send_owns_its_windows_until_it_hands_them_over() {
+      // A send that ends any other way — refused, underfunded, a locked vault — still owns them, and the
+      // guard's drop is what closes them.
+      assert!(
+         SendWindows::open("Sending your transaction…").owns_windows(),
+         "a send that never handed over must clear its own windows"
+      );
+
+      // A send that reached `record_and_notify` must not: the mined notification replaced the pending one
+      // and closes itself, so clearing here would wipe it off the screen the frame it appeared.
+      let mut finished = SendWindows::open("Sending your transaction…");
+      finished.hand_over();
+
+      assert!(
+         !finished.owns_windows(),
+         "the mined notification is the thing on screen once the send has recorded it"
+      );
+   }
 
    /// `send_transaction` fills in nothing but the dapp and the MEV flag, so its
    /// callers keep the plain behavior: no sponsorship, no intent override.
