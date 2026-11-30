@@ -80,6 +80,39 @@ pub const SET: ToolSpec = ToolSpec {
    call: set,
 };
 
+/// The refusal for a screen name this build does not have.
+///
+/// "No screen X is readable by this build" was the old wording, and it read as though the screen existed
+/// and were merely closed: a caller holding `settings.currencies.write` reasonably asked for a
+/// `currencies` screen, because the grant named one. The token list has no screen at all — `currency_add`
+/// is the tool for it — so the refusal names the screens that do exist and points at the verb.
+fn unknown_screen(name: &str, tool: &str) -> ToolError {
+   let known: Vec<&str> = read::SCREENS
+      .iter()
+      .map(|screen| screen.name)
+      .chain(settings::SCREENS.iter().map(|screen| screen.name))
+      .collect();
+
+   // A capability of this name with no screen behind it: the token list is the only one, and a model that
+   // holds the switch asks for the page. Say which tool replaces it rather than repeating the name back.
+   let verb = match name {
+      "currencies" => {
+         " The token list has no screen: currency_add adds a token and \
+                        portfolio_add_token tracks one in a wallet."
+      }
+      _ => "",
+   };
+
+   ToolError::new(
+      ErrorCode::NotFound,
+      format!(
+         "{tool} has no screen called {name}; this build has {}.{verb}",
+         known.join(", ")
+      ),
+   )
+   .with_hint("Call settings_list for the screens this build answers for.")
+}
+
 fn list(call: &Call, _arguments: Value) -> ToolFuture<'_> {
    Box::pin(async move {
       // The list says what the grant holds, so it is never the way to read a wallet while locked.
@@ -132,10 +165,7 @@ fn get(call: &Call, arguments: Value) -> ToolFuture<'_> {
       }
 
       let Some(capability) = read::screen_read(&screen) else {
-         return Err(ToolError::new(
-            ErrorCode::NotFound,
-            format!("no screen {screen} is readable by this build"),
-         ));
+         return Err(unknown_screen(&screen, "settings_get"));
       };
 
       // Decided here rather than in the table, because the capability depends on the argument. It is the
@@ -183,10 +213,7 @@ fn describe(call: &Call, arguments: Value) -> ToolFuture<'_> {
       }
 
       let Some(capability) = read::screen_read(&screen) else {
-         return Err(ToolError::new(
-            ErrorCode::NotFound,
-            format!("no screen {screen} is readable by this build"),
-         ));
+         return Err(unknown_screen(&screen, "settings_describe"));
       };
 
       guard(
@@ -216,10 +243,19 @@ fn set(call: &Call, arguments: Value) -> ToolFuture<'_> {
       }
 
       let screen = settings::screen(&screen_name).ok_or_else(|| {
-         ToolError::new(
-            ErrorCode::NotFound,
-            format!("the {screen_name} screen is read-only in this build"),
-         )
+         // The screen may be one this build can read but not write, which is a different answer from
+         // "there is no such screen": one is a missing writer, the other a wrong name.
+         if read::screen_entry(&screen_name).is_some() || bin_screen(call, &screen_name).is_some() {
+            ToolError::new(
+               ErrorCode::Unsupported,
+               format!("the {screen_name} screen is read-only in this build"),
+            )
+            .with_hint(
+               "Nothing is wrong with the arguments: this build has no writer for that screen.",
+            )
+         } else {
+            unknown_screen(&screen_name, "settings_set")
+         }
       })?;
 
       // The screen names its own switch, and the argument is what names the screen, so the decision

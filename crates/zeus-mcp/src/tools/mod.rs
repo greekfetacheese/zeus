@@ -427,7 +427,9 @@ pub fn settings_error(error: SettingsError) -> ToolError {
       }
       SettingsError::Busy => ToolError::new(ErrorCode::Busy, error.to_string()),
       SettingsError::Rejected => ToolError::new(ErrorCode::UserRejected, error.to_string()),
-      SettingsError::NoUi => ToolError::new(ErrorCode::UserActionRequired, error.to_string()),
+      SettingsError::NoUi | SettingsError::TimedOut => {
+         ToolError::new(ErrorCode::UserActionRequired, error.to_string())
+      }
       SettingsError::Refused { .. } => ToolError::internal(error.to_string()),
    }
 }
@@ -560,9 +562,10 @@ pub fn exec_error(error: ExecError, capability: &str) -> ToolError {
       ExecError::Locked => ErrorCode::VaultLocked,
       ExecError::Busy => ErrorCode::Busy,
       ExecError::Rejected => ErrorCode::UserRejected,
-      ExecError::NoUi => ErrorCode::UserActionRequired,
+      ExecError::NoUi | ExecError::Unanswered => ErrorCode::UserActionRequired,
       ExecError::Invalid(_) => ErrorCode::Validation,
       ExecError::Denied(denial) => return denial_error(denial, capability),
+      ExecError::InsufficientFunds => ErrorCode::InsufficientFunds,
       ExecError::Unavailable => ErrorCode::Unsupported,
       ExecError::Failed(_) => {
          return ToolError::internal(error.to_string()).with_hint(
@@ -655,6 +658,7 @@ pub async fn ask_user(
    let code = match &error {
       SettingsError::Busy => "BUSY",
       SettingsError::Rejected => "USER_REJECTED",
+      SettingsError::TimedOut => "USER_ACTION_REQUIRED",
       _ => "NO_UI",
    };
 

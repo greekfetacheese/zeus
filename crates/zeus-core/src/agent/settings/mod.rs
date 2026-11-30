@@ -44,6 +44,12 @@ use serde_json::{Value, json};
 use std::fmt;
 use std::time::Duration;
 
+/// How long a settings write may wait for a person to answer before the call is refused instead.
+///
+/// Every caller of this window is an agent: nobody is sitting in front of it, and a call that waited
+/// forever would hold its own request open with nothing to show for it.
+const AGENT_CONFIRM_WAIT: Duration = Duration::from_secs(300);
+
 /// A field an agent may not write, and why.
 #[derive(Clone, Copy, Debug)]
 pub struct Closed {
@@ -109,6 +115,8 @@ pub enum SettingsError {
    Rejected,
    /// There is no Zeus window attached to ask.
    NoUi,
+   /// The window was up and nobody answered it within the time an agent's call may wait.
+   TimedOut,
    /// The store refused the write: the screen's own file could not be sealed or written.
    Refused { message: String },
 }
@@ -142,6 +150,9 @@ impl fmt::Display for SettingsError {
          Self::Busy => f.write_str("another prompt is already up in Zeus"),
          Self::Rejected => f.write_str("the user declined the write"),
          Self::NoUi => f.write_str(ui::NO_UI_MSG),
+         Self::TimedOut => f.write_str(
+            "the prompt was never answered, and an agent's call may not wait on a person indefinitely",
+         ),
          Self::Refused { message } => write!(f, "the screen could not be saved: {message}"),
       }
    }
@@ -168,11 +179,19 @@ pub async fn confirm(title: &str) -> Result<(), SettingsError> {
    // Held until the answer is read, however this ends: a flow that dies must not wedge the next prompt.
    let _release = Release;
 
+   // Bounded, because every caller of this window is an agent: a person answering a transaction gets as
+   // long as they like, but nobody is sitting in front of this one.
+   let waiting = std::time::Instant::now();
+
    let answer = loop {
       tokio::time::sleep(Duration::from_millis(50)).await;
 
       if let Some(answer) = ui::host().take_confirm() {
          break answer;
+      }
+
+      if waiting.elapsed() > AGENT_CONFIRM_WAIT {
+         return Err(SettingsError::TimedOut);
       }
    };
 

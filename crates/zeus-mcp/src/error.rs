@@ -38,6 +38,8 @@ pub enum ErrorCode {
    NotFound,
    /// The node call failed.
    Network,
+   /// The wallet cannot pay the transaction's value and gas.
+   InsufficientFunds,
    /// The chain, token or pair is not supported.
    Unsupported,
    /// Too many calls; the answer says how long to wait.
@@ -60,6 +62,7 @@ impl ErrorCode {
          Self::Validation => "VALIDATION",
          Self::NotFound => "NOT_FOUND",
          Self::Network => "NETWORK",
+         Self::InsufficientFunds => "INSUFFICIENT_FUNDS",
          Self::Unsupported => "UNSUPPORTED",
          Self::RateLimited => "RATE_LIMITED",
          Self::Internal => "INTERNAL",
@@ -90,6 +93,9 @@ impl ErrorCode {
          Self::Validation => "Fix the arguments the message names, then retry.",
          Self::NotFound => "Check the identifier, or ask whether the app owner gave you this one.",
          Self::Network => "Retry once; if it fails again, report it.",
+         Self::InsufficientFunds => {
+            "Send less, or ask the app owner to fund the wallet for gas, then try again."
+         }
          Self::Unsupported => "Report it: this chain, token or pair is not one Zeus can act on.",
          Self::RateLimited => "Wait the time the answer gives, then retry.",
          Self::Internal => "Report it: this is a Zeus bug, and the audit log has the detail.",
@@ -110,6 +116,7 @@ impl ErrorCode {
          Self::Validation => "The arguments were rejected",
          Self::NotFound => "There is no such object, or it was not granted",
          Self::Network => "The node did not answer",
+         Self::InsufficientFunds => "The wallet cannot pay this transaction",
          Self::Unsupported => "Zeus cannot act on this chain, token or pair",
          Self::RateLimited => "Too many calls in a minute",
          Self::Internal => "A Zeus bug",
@@ -117,7 +124,7 @@ impl ErrorCode {
    }
 
    /// Every code, in the order a help screen reads them.
-   pub const ALL: [Self; 14] = [
+   pub const ALL: [Self; 15] = [
       Self::NotGranted,
       Self::TokenNotAllowed,
       Self::NftNotAllowed,
@@ -129,6 +136,7 @@ impl ErrorCode {
       Self::Validation,
       Self::NotFound,
       Self::Network,
+      Self::InsufficientFunds,
       Self::Unsupported,
       Self::RateLimited,
       Self::Internal,

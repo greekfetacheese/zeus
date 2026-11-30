@@ -1613,7 +1613,6 @@ impl SwapUi {
       // what the simulation is reviewed against.
       let expected_out = self.quote.amount_out.clone();
 
-      let mev_protect = settings.mev_protect;
       let deadline = settings.deadline;
       // The sanitised accessor, not the raw field: the value enforced here is the one the
       // settings widget displayed. Never re-parse `settings.slippage` in the swap flow.
@@ -1626,7 +1625,6 @@ impl SwapUi {
             AgentEnv::user(),
             chain,
             slippage,
-            mev_protect,
             deadline,
             from,
             amount_in,
@@ -2209,7 +2207,6 @@ pub(crate) async fn swap_via_ur(
    env: AgentEnv,
    chain: ChainId,
    slippage: f64,
-   mev_protect: bool,
    deadline: u64,
    signer_address: Address,
    amount_in: NumericValue,
@@ -2526,7 +2523,9 @@ pub(crate) async fn swap_via_ur(
          .analysis(swap_tx_analysis),
       SendTxOptions {
          dapp,
-         mev_protect,
+         // A private-mempool endpoint is preferred whenever the chain has one; there is nothing for
+         // the swap page to switch, and no prompt when it does not.
+         mev_protect: true,
          priority: env.priority,
          authority: env.authority,
          // What the caller bargained for: this much in, that much quoted out, and the least the calldata

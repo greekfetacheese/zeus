@@ -2089,7 +2089,10 @@ async fn a_screen_with_no_writer_is_refused_as_read_only() {
    )
    .await;
 
-   assert_eq!(error_code(&reply), Some("NOT_FOUND"));
+   // A screen that exists and has no writer is not a wrong identifier: NOT_FOUND's hint sends the caller
+   // looking for a name it typed correctly, so the refusal is UNSUPPORTED with a hint that says the
+   // arguments are fine and this build has no writer for that screen.
+   assert_eq!(error_code(&reply), Some("UNSUPPORTED"));
 
    let message = reply
       .body
@@ -2098,6 +2101,17 @@ async fn a_screen_with_no_writer_is_refused_as_read_only() {
       .unwrap_or_default();
 
    assert!(message.contains("read-only"), "{message}");
+
+   let hint = reply
+      .body
+      .pointer("/result/structuredContent/error/hint")
+      .and_then(Value::as_str)
+      .unwrap_or_default();
+
+   assert!(
+      hint.contains("no writer"),
+      "the hint must not send the caller looking for a wrong name: {hint}"
+   );
 }
 
 #[tokio::test]
@@ -2128,8 +2142,7 @@ async fn a_settings_description_names_the_fields_an_agent_may_not_write() {
    // The endpoint has no switch to write, and the field is marked read-only so a model does not
    // read it as one more flag it may try.
    assert_eq!(
-      described["schema"]["properties"]["agent_server"]["readOnly"],
-      true,
+      described["schema"]["properties"]["agent_server"]["readOnly"], true,
       "the server's own switch is not a field of the patch"
    );
    assert!(

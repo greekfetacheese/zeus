@@ -566,10 +566,14 @@ pub enum ExecError {
    Rejected,
    /// The profile wants to see every change, and this run has no window to ask in.
    NoUi,
+   /// The window was up and nobody answered it within the time an agent's call may wait.
+   Unanswered,
    /// The request cannot describe an action: no amount, a wrong decimals count, a shape that does not exist.
    Invalid(String),
    /// The grant does not carry it: the capability, the wallet or the asset.
    Denied(Denial),
+   /// The wallet cannot pay what the transaction costs, so nothing was broadcast.
+   InsufficientFunds,
    /// This build cannot perform the action at all.
    Unavailable,
    /// The flow started and refused: the simulation, the signature or the node.
@@ -583,11 +587,12 @@ impl ExecError {
          Self::Locked => "VAULT_LOCKED",
          Self::Busy => "BUSY",
          Self::Rejected => "USER_REJECTED",
-         Self::NoUi => "USER_ACTION_REQUIRED",
+         Self::NoUi | Self::Unanswered => "USER_ACTION_REQUIRED",
          Self::Invalid(_) => "VALIDATION",
          // A refusal the simulation earned keeps its own code: reported as NOT_GRANTED, a client could
          // not tell a bargain that was refused from a capability that is switched off.
          Self::Denied(denial) => denial.code(),
+         Self::InsufficientFunds => "INSUFFICIENT_FUNDS",
          Self::Unavailable => "UNSUPPORTED",
          Self::Failed(_) => "INTERNAL",
       }
@@ -601,8 +606,15 @@ impl fmt::Display for ExecError {
          Self::Busy => f.write_str("another action on this wallet is in flight"),
          Self::Rejected => f.write_str("the user declined the confirmation"),
          Self::NoUi => f.write_str(ui::NO_UI_MSG),
+         Self::Unanswered => f.write_str(
+            "the confirmation was never answered, and an agent's call may not wait on a person \
+             indefinitely",
+         ),
          Self::Invalid(reason) => f.write_str(reason),
          Self::Denied(denial) => write!(f, "{denial}"),
+         Self::InsufficientFunds => f.write_str(
+            "the wallet cannot pay this transaction's value and gas, so nothing was sent",
+         ),
          Self::Unavailable => f.write_str("this build cannot send transactions"),
          Self::Failed(reason) => f.write_str(reason),
       }

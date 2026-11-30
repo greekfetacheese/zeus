@@ -4,7 +4,8 @@ use crate::platform::TimeStamp;
 use crate::sim::eip7702_implementation;
 use crate::types::EnsRecipientGuard;
 use crate::{
-   ClientKind, TransactionAnalysis, TransactionRich, ZeusCtx, client::CLIENT_TIMEOUT_FOR_SENDING_TX,
+   ClientKind, TransactionAnalysis, TransactionRich, ZeusCtx,
+   client::CLIENT_TIMEOUT_FOR_SENDING_TX, context::client::ClientManager,
 };
 use alloy_eips::eip7702::{Authorization, SignedAuthorization};
 use anyhow::anyhow;
@@ -18,7 +19,7 @@ use crate::sim::diff::{diffs_from_receipt, simulate_and_diff};
 use crate::tx::notification::NotificationType;
 use crate::tx::promise::TxPromise;
 use crate::tx::review::{SimReview, review_with};
-use crate::ui::{self, ConfirmRequest, PromptOpen, TxConfirmRequest};
+use crate::ui::{self, PromptOpen, TxConfirmRequest};
 use zeus_eth::{
    alloy_contract::private::Provider,
    alloy_network::{
@@ -299,6 +300,11 @@ pub struct ConfirmedTx {
    pub review: Option<SimReview>,
 }
 
+/// How long an agent's confirmation may wait for a human before the call is answered instead.
+///
+/// Only the agent path is bounded — a person at the window is not on a clock.
+const AGENT_CONFIRM_WAIT: Duration = Duration::from_secs(300);
+
 /// The gas limit the confirmation window prefills for a simulated transaction: what it used, plus half
 /// again.
 ///
@@ -318,18 +324,6 @@ struct ConfirmClaim;
 impl Drop for ConfirmClaim {
    fn drop(&mut self) {
       ui::host().release_tx_confirm();
-   }
-}
-
-/// Releases the shared confirm prompt's claim when the flow holding it ends.
-///
-/// A drop guard rather than a call at each exit point: the MEV fallback must hand
-/// the window back on every path, including a future dropped mid-prompt.
-struct ConfirmPromptClaim;
-
-impl Drop for ConfirmPromptClaim {
-   fn drop(&mut self) {
-      ui::host().release_confirm();
    }
 }
 
@@ -484,7 +478,7 @@ pub fn refuse_contract_recipient(
       "Refused a funds send to contract recipient {}",
       _recipient
    );
-   Err(anyhow!(FUNDS_TO_CONTRACT_MSG))
+   Err(TxRefusal::ContractRecipient.into())
 }
 
 /// Why the pipeline itself refused, in a form an agent edge can branch on.
@@ -503,6 +497,10 @@ pub enum TxRefusal {
    NoUi,
    /// The user declined the confirmation.
    Rejected,
+   /// The recipient has code, so funds sent to it would be lost.
+   ContractRecipient,
+   /// The window was up and nobody answered it within the time an agent's call may wait.
+   Unanswered,
 }
 
 impl TxRefusal {
@@ -513,6 +511,8 @@ impl TxRefusal {
          Self::Busy => "BUSY",
          Self::NoUi => "NO_UI",
          Self::Rejected => "USER_REJECTED",
+         Self::ContractRecipient => "RECIPIENT_IS_CONTRACT",
+         Self::Unanswered => "USER_ACTION_REQUIRED",
       }
    }
 }
@@ -525,6 +525,13 @@ impl std::fmt::Display for TxRefusal {
          Self::NoUi => f.write_str(ui::NO_UI_MSG),
          // The dapp server matches this sentence (`src/server.rs`), so it is not a message to reword.
          Self::Rejected => f.write_str("Transaction rejected"),
+         // The sentence the refusal carried before it had a type: the window, the toast and the dapp
+         // server all read it, and the tests that pin it compare against this constant.
+         Self::ContractRecipient => f.write_str(FUNDS_TO_CONTRACT_MSG),
+         Self::Unanswered => f.write_str(
+            "the confirmation was never answered, and an agent's call may not wait on a person \
+             indefinitely",
+         ),
       }
    }
 }
@@ -627,11 +634,25 @@ pub async fn confirm_tx(
    // released on return, on error, and if the future is dropped, so a flow that
    // dies can never wedge the next confirmation.
    let _claim = ConfirmClaim;
+   let waiting = std::time::Instant::now();
+
+   // A human may take as long as they like over this window: it is theirs, and it is on their screen. An
+   // agent has no screen to look at, so its wait is bounded — an autonomous caller that waited forever
+   // would hold this wallet's action lock and its own request open with nothing to show for it. The
+   // answer is USER_ACTION_REQUIRED, which says exactly that: someone has to finish this in Zeus.
+   let agent_wait = opts.authority.is_some().then_some(AGENT_CONFIRM_WAIT);
 
    let answer = loop {
       tokio::time::sleep(Duration::from_millis(50)).await;
+
       if let Some(answer) = ui::host().take_tx_confirm() {
          break answer;
+      }
+
+      if let Some(limit) = agent_wait
+         && waiting.elapsed() > limit
+      {
+         return Err(TxRefusal::Unanswered.into());
       }
    };
 
@@ -762,6 +783,30 @@ pub async fn price_analysis(ctx: &ZeusCtx, chain: ChainId, analysis: &mut Transa
    analysis.refresh_usd(ctx);
 }
 
+/// The endpoint a send goes out through.
+///
+/// A private-mempool endpoint is preferred, never required, and asking for one this chain has none of
+/// is not a question worth a prompt: an endpoint with no MEV protection relays through its own private
+/// mempool anyway, and `ClientManager` already refuses to let one without it act as the MEV protect
+/// client. So the lookup decides quietly and falls back to the chain's best endpoint. Its own wait is
+/// bounded (three seconds), which is why it can run before a confirmation is raised.
+async fn resolve_send_client(
+   ctx: &ZeusCtx,
+   chain: ChainId,
+   client: &ClientManager,
+   mev_protect: bool,
+) -> Result<RpcClient, anyhow::Error> {
+   if mev_protect && let Ok(mev_client) = ctx.get_mev_protect_client(chain.id()).await {
+      return Ok(mev_client);
+   }
+
+   // Nothing is sent through an endpoint the manager has no best answer for: the same refusal the
+   // send has always made, now decided before the confirmation rather than after it.
+   let rpc = client.get_best_rpc(chain.id()).ok_or(anyhow!("No available RPC found"))?;
+
+   client.client_for(&rpc, ClientKind::Send).await
+}
+
 /// Simulate the call unless the request already carries an analysis, ask the
 /// user to confirm, broadcast, and record the result.
 ///
@@ -816,6 +861,11 @@ pub async fn send_transaction(
 
    price_analysis(&ctx, chain, &mut tx_analysis).await;
 
+   // The endpoint this send goes out through is settled before the confirmation, not after it: a lookup
+   // that runs afterwards is a lookup nobody is watching, and it must never sit between an approval and
+   // its broadcast. It also cannot prompt any more, so there is nothing left for it to interrupt.
+   let send_client = resolve_send_client(&ctx, chain, &client, opts.mev_protect).await?;
+
    let confirmed = confirm_tx(
       ctx.clone(),
       source_is_zeus,
@@ -865,59 +915,8 @@ pub async fn send_transaction(
    .gas_limit(confirmed.gas_limit)
    .authorization_list(authorization_list.clone());
 
-   let rpc = client.get_best_rpc(chain.id()).ok_or(anyhow!("No available RPC found"))?;
-   let tx_client = client.client_for(&rpc, ClientKind::Send).await?;
-
-   // If needed use MEV protect client, if not found prompt the user to continue
-   let send_client = if opts.mev_protect {
-      match ctx.get_mev_protect_client(chain.id()).await {
-         Ok(mev_client) => mev_client,
-         Err(_) => {
-            // One prompt at a time, as everywhere this window is used: a second flow
-            // replacing the prompt would leave the first waiting on an answer it never
-            // asked for, and both would act on the one click.
-            //
-            // This is the send flow's *second* prompt, and it is sequential by construction, not
-            // stacked: `confirm_tx` above has already returned, which dropped its `ConfirmClaim`
-            // and released the transaction confirmation, and that prompt's collector closed its
-            // window before the MEV lookup ran. So the predicate is false here for this flow too —
-            // no exemption is needed, and a future edit that raised this prompt while the
-            // confirmation were still unanswered would be refused rather than drawn over it.
-            match ui::host().open_confirm(ConfirmRequest {
-               title: "No available MEV protect RPC found".into(),
-               msg2: Some("Continue without MEV protection?".into()),
-               from_dapp: !source_is_zeus,
-            }) {
-               PromptOpen::Opened => {}
-               PromptOpen::Busy => {
-                  return Err(anyhow!(
-                     "Another prompt is already waiting for confirmation"
-                  ));
-               }
-               PromptOpen::Unavailable => return Err(anyhow!(ui::NO_UI_MSG)),
-            }
-
-            // Held until this flow is done with the prompt, however it ends.
-            let _claim = ConfirmPromptClaim;
-
-            loop {
-               tokio::time::sleep(Duration::from_millis(50)).await;
-               match ui::host().take_confirm() {
-                  Some(true) => break,
-                  Some(false) => return Err(anyhow!("Transaction rejected")),
-                  None => {}
-               }
-            }
-
-            tx_client
-         }
-      }
-   } else {
-      tx_client
-   };
-
-   // Last gate: the wallet may have locked while the confirmation was up (or
-   // during the MEV prompt). Never broadcast for a locked wallet.
+   // Last gate: the wallet may have locked while the confirmation was up. Never broadcast for a
+   // locked wallet.
    ctx.ensure_unlocked()?;
 
    let receipt = send_tx(send_client, tx_params).await?;

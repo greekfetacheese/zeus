@@ -393,11 +393,25 @@ pub(crate) fn classify(error: anyhow::Error) -> ExecError {
       return ExecError::Rejected;
    }
 
-   match error.downcast_ref::<TxRefusal>() {
-      Some(TxRefusal::Locked) => ExecError::Locked,
-      Some(TxRefusal::Busy) => ExecError::Busy,
-      Some(TxRefusal::NoUi) => ExecError::NoUi,
-      Some(TxRefusal::Rejected) => ExecError::Rejected,
-      None => ExecError::Failed(error.to_string()),
+   if let Some(refusal) = error.downcast_ref::<TxRefusal>() {
+      return match refusal {
+         TxRefusal::Locked => ExecError::Locked,
+         TxRefusal::Busy => ExecError::Busy,
+         TxRefusal::NoUi => ExecError::NoUi,
+         TxRefusal::Rejected => ExecError::Rejected,
+         TxRefusal::Unanswered => ExecError::Unanswered,
+         // The grant allowed it and the flow refused on its own terms, so this is the caller's to
+         // fix — name another recipient — not a bug to report.
+         TxRefusal::ContractRecipient => ExecError::Invalid(error.to_string()),
+      };
    }
+
+   // A wallet that cannot pay is a fact about the wallet, not a Zeus bug, and the node's own sentence
+   // is the only place it is stated: the RPC error is not typed by the time a flow hands it back.
+   // Matched on the node's wording, the same way `server::is_user_rejected` matches a cancelled prompt.
+   if error.to_string().contains("insufficient funds") {
+      return ExecError::InsufficientFunds;
+   }
+
+   ExecError::Failed(error.to_string())
 }

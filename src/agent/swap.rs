@@ -31,7 +31,6 @@ struct Knobs {
    split: bool,
    max_hops: usize,
    max_split_routes: usize,
-   mev_protect: bool,
 }
 
 impl Knobs {
@@ -46,7 +45,6 @@ impl Knobs {
             split: settings.split_routing_enabled,
             max_hops: settings.max_hops,
             max_split_routes: settings.max_split_routes,
-            mev_protect: settings.mev_protect,
          }
       })
    }
@@ -165,7 +163,6 @@ pub async fn swap(
       env,
       chain,
       slippage,
-      knobs.mev_protect,
       request.deadline,
       request.from,
       amount_in,
