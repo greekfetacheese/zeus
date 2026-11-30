@@ -165,8 +165,16 @@ pub fn portfolio(
 
    let portfolios: Vec<Value> = chains
       .into_iter()
-      .map(|chain| ctx.read_wallet_state(|state| state.portfolio_db.get(chain, owner)))
-      .map(|portfolio| portfolio_row(&portfolio, private))
+      .map(|chain| {
+         let portfolio = ctx.read_wallet_state(|state| state.portfolio_db.get(chain, owner));
+         let mut row = portfolio_row(&portfolio, private);
+
+         // The chain's own coin is part of `value_usd` and has no row of its own, because the stored
+         // portfolio holds ERC-20 entries and the coin has no contract to key one by.
+         row["public"]["native"] = native_row(ctx, chain, owner);
+
+         row
+      })
       .collect();
 
    Ok(json!({"wallet": hex(owner), "portfolios": portfolios}))
@@ -849,6 +857,23 @@ pub fn currency_row(currency: &Currency) -> Value {
    })
 }
 
+/// The chain's own coin in one wallet, which the portfolio's own `value_usd` already counts.
+///
+/// It is answered here rather than read from the stored portfolio: the coin has no contract address, so
+/// it has no entry in the token list, and without this a wallet whose value is mostly gas read as worth
+/// more than the rows listed — and nothing could answer "how much of the coin do I have".
+fn native_row(ctx: &ZeusContext, chain: u64, owner: Address) -> Value {
+   let balance = ctx.get_eth_balance(chain, owner);
+   let price = ctx.get_currency_price(&Currency::native(chain));
+   let value = NumericValue::value(balance.f64(), price.f64());
+
+   json!({
+       "balance": amount(&balance, 18, &native_symbol(chain), Some(&value)),
+       "price_usd": price.f64(),
+       "value_usd": value.f64(),
+   })
+}
+
 /// One portfolio, public always and private when the grant carries it.
 fn portfolio_row(portfolio: &WalletPortfolio, private: bool) -> Value {
    let public_tokens: Vec<Value> = portfolio
@@ -1017,8 +1042,20 @@ pub(crate) fn event_currency(event: &DecodedEvent) -> Option<&Currency> {
    }
 }
 
+/// The USD a row shows for an allowance.
+///
+/// An unlimited allowance is the maximum `u256`, so pricing it multiplies a price by 1.15e77 and answers a
+/// number with sixty digits — which a reader reports as a fact. Unlimited is the answer, and it is already
+/// on the row; the USD is deliberately unknown rather than astronomically large.
+fn allowance_usd(unlimited: bool, usd: Option<&NumericValue>) -> Option<NumericValue> {
+   if unlimited { None } else { usd.cloned() }
+}
+
 /// One live token approval.
 fn token_approval_row(approval: &TokenApproveParams) -> Value {
+   let unlimited = approval.is_unlimited();
+   let usd = allowance_usd(unlimited, approval.amount_usd.as_ref());
+
    json!({
        "kind": "token",
        "chain": approval.token.chain_id,
@@ -1029,14 +1066,17 @@ fn token_approval_row(approval: &TokenApproveParams) -> Value {
            &approval.amount,
            approval.token.decimals,
            &approval.token.symbol,
-           approval.amount_usd.as_ref(),
+           usd.as_ref(),
        ),
-       "unlimited": approval.is_unlimited(),
+       "unlimited": unlimited,
    })
 }
 
 /// One live Permit2 approval.
 fn permit_row(permit: &PermitParams) -> Value {
+   let unlimited = permit.is_unlimited();
+   let usd = allowance_usd(unlimited, permit.amount_usd.as_ref());
+
    json!({
        "kind": "permit",
        "chain": permit.chain,
@@ -1048,9 +1088,9 @@ fn permit_row(permit: &PermitParams) -> Value {
            &permit.amount,
            permit.token.decimals(),
            permit.token.symbol(),
-           permit.amount_usd.as_ref(),
+           usd.as_ref(),
        ),
-       "unlimited": permit.is_unlimited(),
+       "unlimited": unlimited,
        "expires_at": permit.expiration.timestamp(),
    })
 }
@@ -1244,6 +1284,62 @@ mod tests {
          .expect("a portfolio");
 
       assert!(value["portfolios"][0]["private"].is_object());
+   }
+
+   /// The bug: a chain's own coin was counted in `value_usd` and appeared in no row, so a wallet whose
+   /// value is mostly gas read as worth more than the rows it listed, and no tool could answer how much
+   /// of the coin it held.
+   #[test]
+   fn the_native_coin_is_a_row_and_is_the_gap_in_the_total() {
+      let ctx = context();
+
+      let mut holdings = WalletPortfolio::new(alice(), 1);
+      holdings.add_token(usdc());
+      holdings.update_public_data(ctx.clone());
+      ctx.write_wallet_state(|state| {
+         state.portfolio_db.insert_portfolio(1, alice(), holdings);
+      });
+
+      let profile = profile(&[(alice(), &["wallet.read.portfolio"])]);
+      let value = ctx.read(|ctx| portfolio(ctx, &profile, alice(), Some(1))).expect("a portfolio");
+      let public = &value["portfolios"][0]["public"];
+
+      assert!(
+         public["native"].is_object(),
+         "the coin has no contract, so it has no token row: it needs its own"
+      );
+      assert_eq!(
+         public["native"]["balance"]["symbol"],
+         native_symbol(1)
+      );
+
+      // Whatever the coin is worth, the total is the coin plus the rows — the two can no longer
+      // disagree, which is what made the old answer read as a sum that did not add up.
+      let rows: f64 = public["tokens"]
+         .as_array()
+         .expect("a token list")
+         .iter()
+         .map(|row| row["value_usd"].as_f64().unwrap_or_default())
+         .sum();
+      let total = public["value_usd"].as_f64().expect("a total");
+      let native = public["native"]["value_usd"].as_f64().expect("a coin value");
+
+      assert!(
+         (total - (rows + native)).abs() < 1e-6,
+         "the total must be the rows plus the coin: {total} != {rows} + {native}"
+      );
+   }
+
+   /// An unlimited allowance is the maximum `u256`: pricing it answers a sixty-digit dollar figure, which
+   /// a reader reports as a fact. The row already says unlimited, so the USD is deliberately unknown.
+   #[test]
+   fn an_unlimited_allowance_carries_no_usd_figure() {
+      assert!(allowance_usd(true, Some(&NumericValue::from_f64(12.5))).is_none());
+      assert_eq!(
+         allowance_usd(false, Some(&NumericValue::from_f64(12.5))),
+         Some(NumericValue::from_f64(12.5))
+      );
+      assert!(allowance_usd(false, None).is_none());
    }
 
    #[test]
