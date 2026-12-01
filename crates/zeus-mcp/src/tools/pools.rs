@@ -151,7 +151,7 @@ fn add(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       ui::announce(&format!("Agent added a pool on chain {chain}"));
 
-      Ok(ToolOutput::new(json!({"pool": row})))
+      Ok(ToolOutput::new(json!({"pool": row})).recorded())
    })
 }
 

@@ -86,7 +86,8 @@ fn disconnect(call: &Call, arguments: Value) -> ToolFuture<'_> {
           "origin": origin,
           "connected": false,
           "remaining": call.ctx.get_connected_dapps().len(),
-      })))
+      }))
+      .recorded())
    })
 }
 

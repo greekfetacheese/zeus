@@ -15,7 +15,7 @@
 
 use super::{
    Call, ToolFuture, ToolOutput, ToolSpec, gate_write, guard, read_error, record_allowed,
-   settings_error, string_argument,
+   record_changed, settings_error, string_argument,
 };
 use crate::error::{ErrorCode, ToolError};
 use crate::ops::BinScreen;
@@ -385,7 +385,14 @@ fn landed(
       .recorded();
    }
 
-   record_allowed(call, "settings_set", capability);
+   // The row carries the fields, not only the capability: "an agent wrote the networks settings" without
+   // them leaves a reader unable to tell a ceiling from a chain being switched off.
+   record_changed(
+      call,
+      "settings_set",
+      capability,
+      &format!("changed {}", applied.changed.join(", ")),
+   );
 
    // A granted write runs without a prompt, so the announcement is the part of its trace a user who
    // is not watching the screen still receives.

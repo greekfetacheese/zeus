@@ -148,7 +148,8 @@ fn set_rpc(call: &Call, arguments: Value) -> ToolFuture<'_> {
          });
       }
 
-      Ok(ToolOutput::new(data))
+      // The row above is this call's, so the gate in front of it must not write a second.
+      Ok(ToolOutput::new(data).recorded())
    })
 }
 

@@ -98,7 +98,8 @@ fn export(call: &Call, arguments: Value) -> ToolFuture<'_> {
           "path": destination.display().to_string(),
           "files": files,
           "exported_at": stamp,
-      })))
+      }))
+      .recorded())
    })
 }
 

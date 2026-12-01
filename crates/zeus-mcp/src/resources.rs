@@ -205,6 +205,21 @@ fn keyed(call: &Call, uri: &str) -> Result<Value, ProtocolError> {
    }
 
    if let Some(screen) = uri.strip_prefix("zeus://settings/") {
+      // The binary's own screens are documents of this family too: `settings_get` answers them, so the
+      // template that promises "the values settings_get answers for one screen" has to as well.
+      if let Some(bin) = call.ops.bin_screens().into_iter().find(|bin| bin.name == screen) {
+         guard(
+            call,
+            uri,
+            &Intent::GlobalRead {
+               capability: bin.read,
+            },
+         )
+         .map_err(|error| refused(uri, error))?;
+
+         return Ok(json!({"screen": bin.name, "values": bin.values}));
+      }
+
       let Some(capability) = read::screen_read(screen) else {
          return Err(ProtocolError::unknown_resource(uri));
       };

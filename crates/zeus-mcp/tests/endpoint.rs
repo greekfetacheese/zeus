@@ -1995,6 +1995,77 @@ async fn a_settings_write_lands_and_is_audited() {
       entry.decision,
       zeus_core::agent::AuditDecision::Allowed
    );
+   // The row says which field moved: a capability alone cannot tell a ceiling from a chain switched off.
+   assert_eq!(
+      entry.detail.as_deref(),
+      Some("changed check_for_updates"),
+      "the ring carries what the answer carried"
+   );
+}
+
+#[tokio::test]
+async fn a_settings_write_that_changes_nothing_says_so() {
+   let fixture = Fixture::with_writes(
+      &[],
+      &["settings.general.read"],
+      &["settings.general.write"],
+   );
+
+   // The store behind this screen is the workspace's own file, so the test reads what is there and writes
+   // the other value: which one it starts on depends on the order the suite runs in.
+   let stored = call_tool(&fixture, "settings_get", json!({"screen": "general"})).await;
+   let held = data(&stored)["values"]["minimize_to_tray"]
+      .as_bool()
+      .expect("the flag the screen answers");
+   let wanted = !held;
+
+   let first = call_tool(
+      &fixture,
+      "settings_set",
+      json!({"screen": "general", "patch": {"minimize_to_tray": wanted}}),
+   )
+   .await;
+
+   assert_eq!(
+      data(&first)["changed"],
+      json!(["minimize_to_tray"]),
+      "a value the file does not hold yet is a write"
+   );
+
+   let rows = fixture.ctx.agent_audit().tail(10).len();
+
+   // The same value again is not a write: nothing changed, so nothing is announced or recorded.
+   let second = call_tool(
+      &fixture,
+      "settings_set",
+      json!({"screen": "general", "patch": {"minimize_to_tray": wanted}}),
+   )
+   .await;
+
+   assert_eq!(
+      second.body.pointer("/result/isError"),
+      None,
+      "{}",
+      second.body
+   );
+   assert_eq!(
+      data(&second)["changed"],
+      json!([]),
+      "a patch that names the value already stored changed nothing"
+   );
+   assert_eq!(
+      fixture.ctx.agent_audit().tail(10).len(),
+      rows,
+      "a write that changed nothing leaves no row"
+   );
+
+   // Put the file back, so the rest of the suite sees what it saw before this test ran.
+   call_tool(
+      &fixture,
+      "settings_set",
+      json!({"screen": "general", "patch": {"minimize_to_tray": held}}),
+   )
+   .await;
 }
 
 #[tokio::test]
@@ -2923,6 +2994,45 @@ async fn a_binary_screen_is_listed_described_and_read_through_the_port() {
 }
 
 #[tokio::test]
+async fn the_settings_resource_answers_a_binary_screen() {
+   let ops = Arc::new(FakeOps::new());
+
+   let fixture = Fixture::with_port(&[], &["settings.keyboard.read"], &[], ops);
+
+   // The template promises "the values settings_get answers for one screen", so a screen the port serves
+   // is a document of this family too — not an unknown resource.
+   let reply = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[(
+         "Authorization",
+         &format!("Bearer {}", fixture.token),
+      )],
+      &call(
+         1,
+         "resources/read",
+         json!({"uri": "zeus://settings/keyboard"}),
+      ),
+      None,
+   )
+   .await;
+
+   assert_eq!(reply.status, 200, "{}", reply.body);
+
+   let text = reply
+      .body
+      .pointer("/result/contents/0/text")
+      .and_then(Value::as_str)
+      .expect("the document as text");
+
+   let document: Value = serde_json::from_str(text).expect("the document is JSON");
+
+   assert_eq!(document["screen"], "keyboard");
+   assert_eq!(document["values"]["bindings"][0]["key"], "F6");
+}
+
+#[tokio::test]
 async fn a_binary_screen_is_written_through_the_port_and_audited() {
    let ops = Arc::new(FakeOps::new());
 
@@ -3334,6 +3444,42 @@ async fn the_data_screen_lists_what_a_backup_would_carry() {
          .as_array()
          .is_some_and(|trees| trees.iter().any(|tree| tree["tree"] == "railgun")),
       "the optional trees are reported"
+   );
+}
+
+#[tokio::test]
+async fn a_contact_added_through_the_verb_leaves_one_row() {
+   let fixture = Fixture::with_writes(&[], &[], &["settings.contacts.write"]);
+   fixture.with_wallet_state_key();
+
+   let added = call_tool(
+      &fixture,
+      "contacts_add",
+      json!({"name": "Bob", "address": "0x00000000000000000000000000000000000000b2"}),
+   )
+   .await;
+
+   assert_eq!(
+      added.body.pointer("/result/isError"),
+      None,
+      "{}",
+      added.body
+   );
+
+   // The handler records the write itself, so the gate in front of the call must not add a second row:
+   // one call is one row, as it is for settings_set.
+   let tail = fixture.ctx.agent_audit().tail(10);
+
+   let rows: Vec<&str> = tail
+      .iter()
+      .filter(|entry| entry.tool == "contacts_add")
+      .map(|entry| entry.capability.as_str())
+      .collect();
+
+   assert_eq!(
+      rows,
+      vec!["settings.contacts.write"],
+      "one call, one row"
    );
 }
 

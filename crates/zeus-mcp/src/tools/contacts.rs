@@ -140,7 +140,8 @@ fn add(call: &Call, arguments: Value) -> ToolFuture<'_> {
          data["contacts"] = json!(call.ctx.read(read::contacts));
       }
 
-      Ok(ToolOutput::new(data))
+      // The write recorded its own row above, so the gate in front of the call must not add a second.
+      Ok(ToolOutput::new(data).recorded())
    })
 }
 
@@ -169,7 +170,7 @@ fn remove(call: &Call, arguments: Value) -> ToolFuture<'_> {
          data["contacts"] = json!(call.ctx.read(read::contacts));
       }
 
-      Ok(ToolOutput::new(data))
+      Ok(ToolOutput::new(data).recorded())
    })
 }
 

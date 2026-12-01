@@ -738,6 +738,18 @@ pub fn record_allowed(call: &Call, subject: &str, capability: &str) {
    call.ctx.agent_audit().record(allowed(call, subject, capability));
 }
 
+/// Record a write that ran, with the fields it changed.
+///
+/// A row that names only the capability cannot say whether an agent moved a ceiling or switched a chain
+/// off; the detail is where the answer a model was given and the trace a user reads are made to agree.
+pub fn record_changed(call: &Call, subject: &str, capability: &str, detail: &str) {
+   let mut entry = allowed(call, subject, capability);
+
+   entry.detail = Some(detail.to_owned());
+
+   call.ctx.agent_audit().record(entry);
+}
+
 /// Record a call that the gate let through, with what the arguments said and how long it took.
 ///
 /// The wallet and the chain come from the arguments rather than from the intent: a read the grant covers

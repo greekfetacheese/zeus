@@ -276,7 +276,7 @@ fn derive(call: &Call, arguments: Value) -> ToolFuture<'_> {
          .map(read::wallet_row)
          .collect();
 
-      let mut output = ToolOutput::new(json!({"count": rows.len(), "wallets": rows}));
+      let mut output = ToolOutput::new(json!({"count": rows.len(), "wallets": rows})).recorded();
 
       // The one thing a caller is likely to get wrong next: a new wallet is not a granted one.
       output.warnings.push(Warning {
