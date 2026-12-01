@@ -425,7 +425,7 @@ impl AgentsUi {
 
       self.tab = Tab::at(index);
    }
-   /// What the agent is: its name, and — once, when it is new — the token that is its credential.
+   /// What the agent is: its name, and — once, when it is new — the snippet that carries its token.
    fn profile_tab(
       &mut self,
       ctx: &mut ZeusContext,
@@ -444,9 +444,20 @@ impl AgentsUi {
 
       match token {
          Some(token) => {
-            self.token_block(&token, theme, ui);
             ui.add_space(theme.spacing.md);
-            connect::show(ui, theme, server::running(server), &token);
+
+            // The token is not drawn on its own any more: it is inside the snippet a harness is
+            // pasted into, which is the only thing a user does with it. Done is the panel's own
+            // control, so it is the panel that reports the press.
+            let outcome = connect::show(ui, theme, server::running(server), &token);
+
+            if let Some(sentence) = outcome.notice {
+               self.notice = Some(sentence);
+            }
+
+            if outcome.done {
+               self.token = None;
+            }
          }
          None => {
             ui.add_space(theme.spacing.md);
@@ -743,45 +754,6 @@ impl AgentsUi {
       if !open {
          self.confirm_delete = None;
       }
-   }
-
-   /// The token, once: it is the only time Zeus has it.
-   fn token_block(&mut self, token: &str, theme: &Theme, ui: &mut Ui) {
-      ui.add_space(theme.spacing.sm);
-
-      section_heading(ui, theme.typography.large, "Token");
-
-      let text = "Copy this now: it is shown once, and Zeus keeps only its hash.";
-      let label = Label::text(RichText::new(text).size(theme.typography.normal)).wrap();
-      ui.add(label);
-
-      let shown =
-         ui.add(Label::text(RichText::new(token).monospace().size(theme.typography.normal)).wrap());
-
-      ui.ctx().accesskit_node_builder(shown.id, |node| {
-         node.set_label("Token, shown once");
-      });
-
-      ui.horizontal(|ui| {
-         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
-
-         let copy = Button::new(RichText::new("Copy token").size(theme.typography.normal))
-            .min_size(vec2(130.0, CONTROL))
-            .label_align(Align::Center);
-
-         if ui.add(copy).clicked() {
-            ui.ctx().copy_text(token.to_owned());
-            self.notice = Some("Token copied.".to_owned());
-         }
-
-         let done = Button::new(RichText::new("Done").size(theme.typography.normal))
-            .min_size(vec2(90.0, CONTROL))
-            .label_align(Align::Center);
-
-         if ui.add(done).clicked() {
-            self.token = None;
-         }
-      });
    }
 
    /// Mint a credential with nothing granted, and show its token once.

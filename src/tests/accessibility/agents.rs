@@ -203,12 +203,12 @@ fn creating_an_agent_shows_its_token_once() {
 
    let names = button_names(&nodes);
    assert!(
-      names.contains(&"Copy token"),
-      "the token must be copyable: {names:?}"
+      names.contains(&"Copy JSON snippet"),
+      "the token is carried by the snippet, so that is what copies it: {names:?}"
    );
    assert!(
       names.contains(&"Done"),
-      "the token block must be dismissable: {names:?}"
+      "the token screen must be dismissable: {names:?}"
    );
 
    let words = spoken_text(&nodes);
