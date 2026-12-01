@@ -127,6 +127,13 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
       )));
    }
 
+   // Naming the window that is already in force is not a change, and saying otherwise would announce a
+   // write that never happened.
+   if next == current && ctx.read(|ctx| ctx.security.autolock_changed && !ctx.security.load_failed)
+   {
+      return Ok(Applied::none());
+   }
+
    ctx.write(|ctx| {
       ctx.security.autolock = next;
       // An explicit choice: stop the page's "auto-lock is not configured" nudge.

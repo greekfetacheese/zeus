@@ -142,6 +142,16 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
       let stored = stored(ctx, &entry.address)?;
       let name = name(&entry.name)?;
 
+      // Renaming a contact to the name it already has is not a change.
+      let already = ctx
+         .contacts()
+         .into_iter()
+         .any(|contact| contact.evm_address == stored && contact.name == name);
+
+      if already {
+         continue;
+      }
+
       ctx.rename_contact(&stored, name)
          .map_err(|error| SettingsError::invalid(error.to_string()))?;
       note(&mut changed, "rename");

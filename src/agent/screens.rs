@@ -168,7 +168,8 @@ struct AppearancePatch {
    hold_to_confirm: Option<bool>,
    shift_second_colour: Option<bool>,
    /// Named as a value rather than a colour, so `null` can mean "back to the theme accent" instead of
-   /// "not mentioned".
+   /// "not mentioned" — which needs `present` below: serde's own `Option` reads a `null` as absent.
+   #[serde(default, deserialize_with = "present")]
    second_colour: Option<Value>,
    hold: Option<HoldSettings>,
    ambient_enabled: Option<bool>,
@@ -176,6 +177,18 @@ struct AppearancePatch {
    snow: Option<SnowSettings>,
    light: Option<LightSettings>,
    lightning: Option<LightningSettings>,
+}
+
+/// A field that was carried, even when its value is `null`.
+///
+/// serde deserialises a `null` into `None` for an `Option`, which cannot be told apart from a field
+/// the patch never mentioned. `second_colour` needs the two apart: `null` is a real instruction — go
+/// back to the theme accent — so it has to survive as `Some(Value::Null)`.
+fn present<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+   D: serde::Deserializer<'de>,
+{
+   Value::deserialize(deserializer).map(Some)
 }
 
 fn apply_appearance(
@@ -191,53 +204,74 @@ fn apply_appearance(
    let mut next = settings.clone();
    let mut changed: Vec<&'static str> = Vec::new();
 
-   if let Some(enabled) = patch.hold_to_confirm {
+   // Every field is compared before it is set: a patch that names the value the screen already holds
+   // changed nothing, and `settings_set` announces and records only what actually moved.
+   if let Some(enabled) = patch.hold_to_confirm
+      && next.hold_to_confirm != enabled
+   {
       next.hold_to_confirm = enabled;
       note(&mut changed, "hold_to_confirm");
    }
 
-   if let Some(enabled) = patch.shift_second_colour {
+   if let Some(enabled) = patch.shift_second_colour
+      && next.shift_second_colour != enabled
+   {
       next.shift_second_colour = enabled;
       note(&mut changed, "shift_second_colour");
    }
 
    if let Some(colour) = patch.second_colour {
-      next.second_colour = match colour {
+      let colour = match colour {
          Value::Null => None,
          colour => Some(serde_json::from_value(colour).map_err(|error| {
             SettingsError::invalid(format!("second_colour is not a colour: {error}"))
          })?),
       };
 
-      note(&mut changed, "second_colour");
+      if next.second_colour != colour {
+         next.second_colour = colour;
+         note(&mut changed, "second_colour");
+      }
    }
 
-   if let Some(hold) = patch.hold {
+   if let Some(hold) = patch.hold
+      && next.hold != hold
+   {
       next.hold = hold;
       note(&mut changed, "hold");
    }
 
-   if let Some(enabled) = patch.ambient_enabled {
+   if let Some(enabled) = patch.ambient_enabled
+      && next.ambient_enabled != enabled
+   {
       next.ambient_enabled = enabled;
       note(&mut changed, "ambient_enabled");
    }
 
-   if let Some(kind) = patch.ambient_kind {
+   if let Some(kind) = patch.ambient_kind
+      && next.ambient_kind != kind
+   {
       next.ambient_kind = kind;
       note(&mut changed, "ambient_kind");
    }
 
-   if let Some(snow) = patch.snow {
+   if let Some(snow) = patch.snow
+      && next.snow != snow
+   {
       next.snow = snow;
       note(&mut changed, "snow");
    }
 
-   if let Some(light) = patch.light {
+   if let Some(light) = patch.light
+      && next.light != light
+   {
       next.light = light;
       note(&mut changed, "light");
    }
 
-   if let Some(lightning) = patch.lightning {
+   if let Some(lightning) = patch.lightning
+      && next.lightning != lightning
+   {
       next.lightning = lightning;
       note(&mut changed, "lightning");
    }
@@ -336,8 +370,14 @@ fn apply_bridge(page: &mut AcrossBridge, value: &Value) -> Result<Applied, Setti
       None => None,
    };
 
+   // A patch that names a value the page already holds changed nothing, and saying otherwise would
+   // announce a write that never happened.
+   let api_url = api_url.filter(|url| *url != page.agent_api_url());
+
+   let use_api = patch.use_api.filter(|use_api| *use_api != page.agent_use_api());
+
    let changed = page
-      .apply_agent_settings(api_url, patch.use_api)
+      .apply_agent_settings(api_url, use_api)
       .map_err(|error| SettingsError::refused(error.to_string()))?;
 
    Ok(Applied { changed })
@@ -450,6 +490,10 @@ fn apply_keyboard(bindings: &mut KeyBindings, value: &Value) -> Result<Applied, 
          ))
       })?;
 
+      if bindings.binding(action) == binding {
+         continue;
+      }
+
       next
          .set(action, binding)
          .map_err(|refusal| SettingsError::invalid(refusal.words(binding)))?;
@@ -459,6 +503,10 @@ fn apply_keyboard(bindings: &mut KeyBindings, value: &Value) -> Result<Applied, 
    for name in patch.reset.unwrap_or_default() {
       let action = Action::from_name(&name)
          .ok_or_else(|| SettingsError::invalid(format!("no shortcut action is called {name}")))?;
+
+      if bindings.is_default(action) {
+         continue;
+      }
 
       next.reset(action);
       note(&mut changed, "reset");
@@ -475,6 +523,70 @@ fn apply_keyboard(bindings: &mut KeyBindings, value: &Value) -> Result<Applied, 
    *bindings = next;
 
    Ok(Applied { changed })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{AppearancePatch, apply_appearance, apply_keyboard};
+   use crate::gui::ui::shortcuts::KeyBindings;
+   use serde_json::{Value, json};
+
+   /// The screen says `null` means "back to the theme accent", which only survives if a present `null`
+   /// is told apart from a field the patch never mentioned.
+   #[test]
+   fn a_null_second_colour_is_carried_rather_than_dropped() {
+      let patch: AppearancePatch =
+         serde_json::from_value(json!({"second_colour": null})).expect("a patch");
+
+      assert_eq!(patch.second_colour, Some(Value::Null));
+
+      let absent: AppearancePatch = serde_json::from_value(json!({})).expect("a patch");
+
+      assert_eq!(absent.second_colour, None);
+   }
+
+   /// A patch that names the value the screen already holds is not a change, and the answer says so.
+   #[test]
+   fn a_patch_naming_the_value_already_held_changes_nothing() {
+      let mut settings = crate::gui::appearance::AppearanceSettings::default();
+
+      let applied = apply_appearance(&mut settings, &json!({"second_colour": null}))
+         .expect("a patch the screen takes");
+
+      assert_eq!(applied.changed, Vec::<&'static str>::new());
+
+      let held = settings.hold_to_confirm;
+
+      let applied = apply_appearance(&mut settings, &json!({"hold_to_confirm": held}))
+         .expect("a patch the screen takes");
+
+      assert_eq!(applied.changed, Vec::<&'static str>::new());
+   }
+
+   /// A binding the screen already holds is not a change, so the answer says so and nothing is written.
+   #[test]
+   fn a_binding_already_in_place_changes_nothing() {
+      let mut bindings = KeyBindings::new();
+      let held = bindings.binding(crate::gui::ui::shortcuts::Action::NextRegion);
+
+      let applied = apply_keyboard(
+         &mut bindings,
+         &json!({"bindings": [{
+             "action": "next_region",
+             "key": held.key.name(),
+             "chord": held.chord.name(),
+         }]}),
+      )
+      .expect("a patch the screen takes");
+
+      assert_eq!(applied.changed, Vec::<&'static str>::new());
+
+      // And resetting an action that still ships with its own chord is not a change either.
+      let reset = apply_keyboard(&mut bindings, &json!({"reset": ["next_region"]}))
+         .expect("a patch the screen takes");
+
+      assert_eq!(reset.changed, Vec::<&'static str>::new());
+   }
 }
 
 /// Name a field once, however many entries of it the patch carried.

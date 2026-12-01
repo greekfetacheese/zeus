@@ -102,6 +102,8 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
 
    let mut changed: Vec<&'static str> = Vec::new();
 
+   // Every field is compared before it is set: a patch that names the value the file already holds
+   // changed nothing, and `settings_set` announces and records only what actually moved.
    if let Some(concurrency) = patch.concurrency {
       let concurrency = usize::try_from(concurrency).unwrap_or(usize::MAX);
 
@@ -111,22 +113,42 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
          )));
       }
 
-      ctx.get_client_manager().set_concurrency(concurrency);
-      changed.push("concurrency");
+      let manager = ctx.get_client_manager();
+
+      if manager.concurrency() != concurrency {
+         manager.set_concurrency(concurrency);
+         changed.push("concurrency");
+      }
    }
 
-   if !enable.is_empty() {
+   let enabled: Vec<u64> = ctx.read(|ctx| {
+      enable
+         .iter()
+         .copied()
+         .filter(|chain| ctx.disabled_chains.is_disabled(*chain))
+         .collect()
+   });
+
+   if !enabled.is_empty() {
       ctx.write(|ctx| {
-         for chain in &enable {
+         for chain in &enabled {
             ctx.disabled_chains.enable(*chain);
          }
       });
       changed.push("enable_chains");
    }
 
-   if !disable.is_empty() {
+   let disabled: Vec<u64> = ctx.read(|ctx| {
+      disable
+         .iter()
+         .copied()
+         .filter(|chain| !ctx.disabled_chains.is_disabled(*chain))
+         .collect()
+   });
+
+   if !disabled.is_empty() {
       ctx.write(|ctx| {
-         for chain in &disable {
+         for chain in &disabled {
             ctx.disabled_chains.disable(*chain);
          }
       });

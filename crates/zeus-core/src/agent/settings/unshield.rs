@@ -72,8 +72,14 @@ fn check_url(url: &str) -> Result<(), SettingsError> {
 
 /// Nothing is mutated: whoever sends an unshield reads the URL from the sealed file, so the patch's
 /// whole effect is the save below.
-pub(super) fn apply(_ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsError> {
-   if patch.bundler_url.is_none() {
+pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsError> {
+   let Some(url) = patch.bundler_url else {
+      return Ok(Applied::none());
+   };
+
+   // The stored URL is the only thing a caller can compare against — the read surface answers its host
+   // alone — so the comparison is made here, on the value the save would write.
+   if ctx.bundler_url().url.trim() == url.trim() {
       return Ok(Applied::none());
    }
 
@@ -88,7 +94,8 @@ fn write(ctx: &ZeusCtx, value: &Value) -> Result<Applied, SettingsError> {
 
    let applied = apply(ctx, patch)?;
 
-   let Some(url) = url else {
+   // The URL the file already holds is not written again: nothing changed, so nothing is sealed.
+   let Some(url) = url.filter(|_| !applied.changed.is_empty()) else {
       return Ok(applied);
    };
 

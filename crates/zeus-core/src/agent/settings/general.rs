@@ -108,30 +108,42 @@ pub(super) fn check(value: &Value) -> Result<Patch, SettingsError> {
 pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsError> {
    let mut changed: Vec<&'static str> = Vec::new();
 
+   // Each flag is compared before it is set: a patch that names the value the file already holds
+   // changed nothing, and `settings_set` reports and announces a write only when this list is not empty.
    ctx.write(|ctx| {
       let config = &mut ctx.misc_config;
 
-      if let Some(allow) = patch.fetch_asset_images {
+      if let Some(allow) = patch.fetch_asset_images
+         && config.fetch_asset_images() != allow
+      {
          config.set_fetch_asset_images(allow);
          changed.push("fetch_asset_images");
       }
 
-      if let Some(allow) = patch.fetch_contract_names {
+      if let Some(allow) = patch.fetch_contract_names
+         && config.fetch_contract_names() != allow
+      {
          config.set_fetch_contract_names(allow);
          changed.push("fetch_contract_names");
       }
 
-      if let Some(allow) = patch.check_for_updates {
+      if let Some(allow) = patch.check_for_updates
+         && config.check_for_updates() != allow
+      {
          config.set_check_for_updates(allow);
          changed.push("check_for_updates");
       }
 
-      if let Some(enabled) = patch.minimize_to_tray {
+      if let Some(enabled) = patch.minimize_to_tray
+         && config.minimize_to_tray() != enabled
+      {
          config.set_minimize_to_tray(enabled);
          changed.push("minimize_to_tray");
       }
 
-      if let Some(enabled) = patch.desktop_integration {
+      if let Some(enabled) = patch.desktop_integration
+         && config.desktop_integration() != enabled
+      {
          config.set_desktop_integration(enabled);
          changed.push("desktop_integration");
       }

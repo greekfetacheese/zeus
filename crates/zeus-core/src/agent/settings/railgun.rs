@@ -169,32 +169,48 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
    ctx.write(|context| {
       let config = &mut context.railgun_config;
 
-      if let Some(concurrency) = patch.syncer_concurrency {
+      // Every field is compared before it is set: a patch that names the value the file already holds
+      // changed nothing, and `settings_set` announces and records only what actually moved.
+      if let Some(concurrency) = patch.syncer_concurrency
+         && config.rpc_syncer_concurrency != concurrency
+      {
          config.rpc_syncer_concurrency = concurrency;
          changed.push("syncer_concurrency");
       }
 
-      if let Some(minutes) = patch.state_update_interval_minutes {
+      if let Some(minutes) = patch.state_update_interval_minutes
+         && config.state_update_interval_minutes != minutes
+      {
          config.state_update_interval_minutes = minutes;
          changed.push("state_update_interval_minutes");
       }
 
-      if let Some(allow) = patch.allow_circuit_download {
+      if let Some(allow) = patch.allow_circuit_download
+         && config.allow_circuit_download() != allow
+      {
          config.set_allow_circuit_download(allow);
          changed.push("allow_circuit_download");
       }
 
-      if !patch.chains.is_empty() {
-         for entry in &patch.chains {
-            if let Some(enabled) = entry.enabled {
-               config.set_enabled(entry.chain, enabled);
-            }
+      let mut chains = false;
 
-            if let Some(range) = entry.block_range {
-               config.rpc_syncer_block_range.insert(entry.chain, range);
-            }
+      for entry in &patch.chains {
+         if let Some(enabled) = entry.enabled
+            && config.is_enabled(entry.chain) != enabled
+         {
+            config.set_enabled(entry.chain, enabled);
+            chains = true;
          }
 
+         if let Some(range) = entry.block_range
+            && config.rpc_syncer_block_range(entry.chain) != range
+         {
+            config.rpc_syncer_block_range.insert(entry.chain, range);
+            chains = true;
+         }
+      }
+
+      if chains {
          changed.push("chains");
       }
    });
