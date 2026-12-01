@@ -163,6 +163,54 @@ fn an_agent_opens_onto_its_own_four_screens() {
    );
 }
 
+/// A change made on the agent's own screens is not in force until the window closes, and the page says
+/// so rather than leaving a user to find out from their harness.
+#[test]
+fn a_pending_change_says_the_window_has_to_close() {
+   let (ctx, mut gui, zeus) = settings_window();
+
+   zeus.write(|zeus| {
+      zeus.agent_profiles.insert(AgentProfile::new("[CC] — laptop", [9u8; 32], 0));
+   });
+
+   let nodes = open_agent(&ctx, &mut gui, &zeus, "Settings");
+
+   // Nothing has been touched yet, so there is nothing to apply and nothing to say.
+   let words = spoken(&nodes);
+   assert!(
+      !words.iter().any(|text| text.contains("Close this window to apply")),
+      "a page nobody has edited must not warn about edits: {words:?}"
+   );
+
+   // One press on the one-press grant is an edit the store has not seen.
+   let all = nodes
+      .iter()
+      .find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some("All permissions"))
+      .map(|(id, _)| *id)
+      .expect("the all-permissions switch");
+
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, all)],
+   );
+
+   let words = spoken(&nodes);
+   assert!(
+      words
+         .iter()
+         .any(|text| text.contains("Close this window to apply these changes")),
+      "a pending edit must say how it is applied: {words:?}"
+   );
+
+   // The light beside it says the same thing in words, because a colour alone is nothing to a reader.
+   assert!(
+      words.iter().any(|text| text == "Unsaved changes"),
+      "the light must carry its own name: {words:?}"
+   );
+}
+
 /// A credential is created by one press, its token is shown once, and the Connect panel is where a
 /// harness is pointed at it.
 #[test]

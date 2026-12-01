@@ -212,6 +212,10 @@ impl AgentsUi {
       // The agent's own screens open here, under the name of the agent they belong to.
       self.tabs(&profile, theme, ui);
 
+      // Under the tabs rather than inside one screen: an edit made on any of the four is pending until
+      // the window closes, so the sentence belongs to the agent rather than to the tab it was typed on.
+      self.unsaved(theme, ui);
+
       ui.add_space(theme.spacing.md);
 
       let edited = match self.tab {
@@ -402,6 +406,43 @@ impl AgentsUi {
       if ui.add(create).clicked() {
          self.create(ctx, handle);
       }
+   }
+
+   /// The sentence that explains why a switch here has not taken effect yet.
+   ///
+   /// Every control on these four screens writes this page's draft, and the draft reaches the store —
+   /// and the sealed file behind it — once, when the window closes. A user who grants something and then
+   /// calls the agent from their harness would otherwise be told it may not act, with nothing on screen
+   /// saying why; so the page says it, for as long as there is something to apply.
+   fn unsaved(&self, theme: &Theme, ui: &mut Ui) {
+      if !self.edited {
+         return;
+      }
+
+      let text = "Close this window to apply these changes.";
+
+      Flex::row(ui.auto_id_with("agent_unsaved"))
+         .gap(theme.spacing.sm)
+         .align_items(CrossAlign::Center)
+         .show(ui, |flex| {
+            flex.item(Item::new(), |ui| {
+               // The light is the warning one: nothing is wrong, but nothing here is in force either.
+               ui.add(
+                  Indicator::new(IndicatorState::Connecting).size(12.0).label("Unsaved changes"),
+               );
+            });
+
+            flex.item(
+               Item::grow(1.0).align_content(CrossAlign::Start),
+               |ui| {
+                  let label = Label::text(RichText::new(text).size(theme.typography.normal)).wrap();
+
+                  ui.add(label);
+               },
+            );
+         });
+
+      ui.add_space(theme.spacing.xs);
    }
 
    /// The agent's four screens as one segmented bar, under the agent's own name.
