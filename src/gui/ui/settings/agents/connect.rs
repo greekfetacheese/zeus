@@ -1,163 +1,69 @@
-//! The Connect panel: what to paste into a harness, and a handshake performed for real.
+//! The Connect panel: the one config a harness is pointed at Zeus with.
 //!
-//! Two snippets, each a complete command or file the user can paste without assembling JSON by
-//! hand -- that is the difference between a feature a blind user can turn on and one that needs
-//! sighted help. Adding a harness is one row here, not a new screen.
+//! The snippet is a complete file the user can paste without assembling JSON by hand -- that is the
+//! difference between a feature a blind user can turn on and one that needs sighted help. A second
+//! snippet is a second shape of the same address, so the panel offers the one every harness reads.
 
 use super::CONTROL;
 use crate::gui::ui::common::section_heading;
 use egui::{Align, RichText, Ui, vec2};
 use egui_elements::{Button, Label, Theme};
-use std::sync::{Arc, Mutex};
 
-/// One harness's snippet, with the two placeholders the panel fills in.
-struct Harness {
-   /// What the user calls the harness.
-   name: &'static str,
-   /// The transport word, so the row says how it connects as well as where.
-   transport: &'static str,
-   /// The words to paste: `{port}` and `{token}` are replaced.
-   template: &'static str,
-}
+/// The harness the panel offers, named so the heading says how it connects as well as where.
+const HARNESS: &str = "Any harness with a JSON config (http)";
 
-/// The harnesses the panel offers, in the order they are drawn.
-const HARNESSES: &[Harness] = &[
-   Harness {
-      name: "Claude Code",
-      transport: "http",
-      template: "claude mcp add --transport http zeus http://127.0.0.1:{port}/mcp \
-                 --header \"Authorization: Bearer {token}\"",
-   },
-   Harness {
-      name: "Any harness with a JSON config",
-      transport: "http",
-      template: "{\n  \"mcpServers\": {\n    \"zeus\": {\n      \
-                 \"type\": \"http\",\n      \
-                 \"url\": \"http://127.0.0.1:{port}/mcp\",\n      \
-                 \"headers\": { \"Authorization\": \"Bearer {token}\" }\n    }\n  }\n}",
-   },
-   Harness {
-      name: "Any harness that asks for a URL and a header",
-      transport: "http",
-      template: "http://127.0.0.1:{port}/mcp\nAuthorization: Bearer {token}",
-   },
-];
+/// The words to paste: `{port}` and `{token}` are replaced.
+const TEMPLATE: &str = "{\n  \"mcpServers\": {\n    \"zeus\": {\n      \
+                  \"type\": \"http\",\n      \
+                  \"url\": \"http://127.0.0.1:{port}/mcp\",\n      \
+                  \"headers\": { \"Authorization\": \"Bearer {token}\" }\n    }\n  }\n}";
 
-/// The Connect panel's own state: a probe in flight, and what the last one said.
-#[derive(Default)]
-pub struct ConnectPanel {
-   /// The slot a running probe fills, so the frame that draws the panel can show its answer.
-   probe: Option<Arc<Mutex<Option<String>>>>,
-   /// What the last probe answered.
-   result: Option<String>,
-}
+/// Draw the panel for a credential in hand.
+///
+/// `port` is `None` while the listener has not come up: the snippet still names the harness, but
+/// the address it would carry is not known, and a snippet with a guessed port is worse than none.
+pub fn show(ui: &mut Ui, theme: &Theme, port: Option<u16>, token: &str) {
+   section_heading(ui, theme.typography.large, "Connect");
 
-impl ConnectPanel {
-   pub fn reset(&mut self) {
-      self.probe = None;
-      self.result = None;
-   }
+   let intro = "Paste this into the harness. The token above is the whole credential, and Zeus does \
+                not keep a copy of it.";
 
-   /// Draw the panel for a credential in hand.
-   ///
-   /// `port` is `None` while the listener has not come up: the snippets still name the harness, but
-   /// the address they would carry is not known, and a snippet with a guessed port is worse than none.
-   pub fn show(&mut self, ui: &mut Ui, theme: &Theme, port: Option<u16>, token: &str) {
-      section_heading(ui, theme.typography.large, "Connect");
+   ui.add(Label::text(RichText::new(intro).size(theme.typography.normal)).wrap());
 
-      let intro = "Paste one of these into the harness. The token above is the whole credential, \
-                   and Zeus does not keep a copy of it.";
+   ui.add_space(theme.spacing.md);
 
-      ui.add(Label::text(RichText::new(intro).size(theme.typography.normal)).wrap());
+   ui.label(RichText::new(HARNESS).size(theme.typography.large));
 
-      for harness in HARNESSES {
-         ui.add_space(theme.spacing.md);
+   let Some(port) = port else {
+      ui.add(
+         Label::text(
+            RichText::new("The server has not come up yet, so the address is not known.")
+               .size(theme.typography.normal),
+         )
+         .wrap(),
+      );
 
-         let heading = format!("{} ({})", harness.name, harness.transport);
-         ui.label(RichText::new(heading).size(theme.typography.large));
+      return;
+   };
 
-         let Some(port) = port else {
-            ui.add(
-               Label::text(
-                  RichText::new("The server has not come up yet, so the address is not known.")
-                     .size(theme.typography.normal),
-               )
-               .wrap(),
-            );
-            continue;
-         };
+   let snippet = fill(TEMPLATE, port, token);
 
-         let snippet = fill(harness.template, port, token);
+   ui.add_space(theme.spacing.sm);
 
-         ui.add(
-            Label::text(RichText::new(&snippet).monospace().size(theme.typography.normal)).wrap(),
-         );
+   // The config is a file rather than a line of prose, so it sits on its own plate: the frame is what
+   // says where the text starts and ends, which is what makes it one thing to copy.
+   theme.frame1.show(ui, |ui| {
+      ui.add(Label::text(RichText::new(&snippet).monospace().size(theme.typography.normal)).wrap());
+   });
 
-         let text = format!("Copy {} snippet", harness.name);
-         let copy = Button::new(RichText::new(text).size(theme.typography.normal))
-            .min_size(vec2(220.0, CONTROL))
-            .label_align(Align::Center);
+   ui.add_space(theme.spacing.sm);
 
-         if ui.add(copy).clicked() {
-            ui.ctx().copy_text(snippet);
-         }
-      }
+   let copy = Button::new(RichText::new("Copy JSON snippet").size(theme.typography.normal))
+      .min_size(vec2(220.0, CONTROL))
+      .label_align(Align::Center);
 
-      self.probe_block(ui, theme, port, token);
-   }
-
-   /// Test connection: the real handshake, from inside Zeus, and the sentence it produced.
-   fn probe_block(&mut self, ui: &mut Ui, theme: &Theme, port: Option<u16>, token: &str) {
-      let Some(port) = port else {
-         return;
-      };
-
-      ui.add_space(theme.spacing.md);
-
-      let test = Button::new(RichText::new("Test connection").size(theme.typography.normal))
-         .min_size(vec2(220.0, CONTROL))
-         .label_align(Align::Center);
-
-      if ui.add(test).clicked() {
-         let slot = Arc::new(Mutex::new(None));
-         self.probe = Some(slot.clone());
-         self.result = None;
-
-         let token = token.to_owned();
-
-         crate::runtime::rt().spawn_blocking(move || {
-            let answer = match zeus_mcp::probe::probe(port, &token) {
-               Ok(report) => format!(
-                  "Connected: {} {} lists {} tools for this token.",
-                  report.server, report.version, report.tools
-               ),
-               Err(e) => format!("Could not connect: {e}"),
-            };
-
-            if let Ok(mut slot) = slot.lock() {
-               *slot = Some(answer);
-            }
-
-            // The answer lands on a worker; without this the page would sit on "Testing…" until
-            // the user moved the pointer.
-            crate::gui::SHARED_GUI.read(|gui| gui.egui_ctx.clone()).request_repaint();
-         });
-      }
-
-      if let Some(slot) = self.probe.clone()
-         && let Some(answer) = slot.lock().ok().and_then(|mut slot| slot.take())
-      {
-         self.result = Some(answer);
-         self.probe = None;
-      }
-
-      if self.probe.is_some() {
-         ui.label(RichText::new("Testing the connection…").size(theme.typography.normal));
-      }
-
-      if let Some(result) = &self.result {
-         ui.label(RichText::new(result).size(theme.typography.normal));
-      }
+   if ui.add(copy).clicked() {
+      ui.ctx().copy_text(snippet);
    }
 }
 
@@ -173,49 +79,33 @@ mod tests {
    const TOKEN: &str = "zk_0123456789abcdef";
 
    #[test]
-   fn every_snippet_carries_the_address_and_the_token() {
-      for harness in HARNESSES {
-         let snippet = fill(harness.template, 65502, TOKEN);
-         assert!(
-            snippet.contains("http://127.0.0.1:65502/mcp"),
-            "{}",
-            harness.name
-         );
-         assert!(snippet.contains(TOKEN), "{}", harness.name);
-         assert!(
-            !snippet.contains("{port}"),
-            "{} left its port placeholder",
-            harness.name
-         );
-         assert!(
-            !snippet.contains("{token}"),
-            "{} left its token placeholder",
-            harness.name
-         );
-      }
+   fn the_snippet_carries_the_address_and_the_token() {
+      let snippet = fill(TEMPLATE, 65502, TOKEN);
+
+      assert!(
+         snippet.contains("http://127.0.0.1:65502/mcp"),
+         "{snippet}"
+      );
+      assert!(snippet.contains(TOKEN), "{snippet}");
+      assert!(
+         !snippet.contains("{port}"),
+         "{snippet} left its port placeholder"
+      );
+      assert!(
+         !snippet.contains("{token}"),
+         "{snippet} left its token placeholder"
+      );
    }
 
    #[test]
-   fn the_json_snippet_is_valid_json() {
-      let snippet = fill(HARNESSES[1].template, 65502, TOKEN);
+   fn the_snippet_is_valid_json() {
+      let snippet = fill(TEMPLATE, 65502, TOKEN);
       let parsed: serde_json::Value =
          serde_json::from_str(&snippet).expect("the JSON row must parse");
+
       assert_eq!(
          parsed.pointer("/mcpServers/zeus/url").and_then(|v| v.as_str()),
          Some("http://127.0.0.1:65502/mcp")
-      );
-   }
-
-   #[test]
-   fn the_claude_code_snippet_is_the_documented_command() {
-      let snippet = fill(HARNESSES[0].template, 65502, TOKEN);
-      assert!(
-         snippet.starts_with("claude mcp add --transport http zeus"),
-         "{snippet}"
-      );
-      assert!(
-         snippet.contains(&format!("Authorization: Bearer {TOKEN}")),
-         "{snippet}"
       );
    }
 }

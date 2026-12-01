@@ -22,7 +22,6 @@ use crate::gui::Page;
 use crate::gui::ui::common::{q_mark, section_heading};
 use crate::utils::TimeStamp;
 use activity::Activity;
-use connect::ConnectPanel;
 use egui::{Align, FontId, Id, Order, RichText, Sense, Ui, vec2};
 use egui_elements::layout::CrossAlign;
 use egui_elements::{
@@ -132,7 +131,6 @@ pub struct AgentsUi {
    confirm_delete: Option<AgentProfileId>,
    editor: ProfileEditor,
    grants: WalletGrants,
-   connect: ConnectPanel,
    activity: Activity,
    /// The page a row of the Activity view asked for, drained by the app that can move pages.
    page: Option<Page>,
@@ -164,7 +162,6 @@ impl AgentsUi {
       self.confirm_delete = None;
       self.editor.reset();
       self.grants.close();
-      self.connect.reset();
       self.page = None;
       self.notice = None;
    }
@@ -449,7 +446,7 @@ impl AgentsUi {
          Some(token) => {
             self.token_block(&token, theme, ui);
             ui.add_space(theme.spacing.md);
-            self.connect.show(ui, theme, server::running(server), &token);
+            connect::show(ui, theme, server::running(server), &token);
          }
          None => {
             ui.add_space(theme.spacing.md);
@@ -537,7 +534,6 @@ impl AgentsUi {
       self.rename_for = None;
       self.editor.reset();
       self.grants.close();
-      self.connect.reset();
       self.confirm_delete = None;
 
       if self.token.as_ref().is_some_and(|(id, _)| id != &profile.id) {

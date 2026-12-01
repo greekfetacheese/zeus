@@ -80,6 +80,15 @@ const WALLET_WRITE_TIP: &str = "Writing changes this wallet's own state without 
     of it: which tokens and NFTs its portfolio lists, whether an approval is revoked, and whether its \
     delegation is handed back to its own key. None of these can send funds or trade them.";
 
+/// What the wallet dialog's one-press grant gives, in the words the chip says it in.
+const ALL_WALLET_TIP: &str = "Every permission this wallet has, and every token and every NFT may \
+    leave it. It is the grant a harness that is meant to do everything needs; turning it off takes \
+    all of them away again.";
+
+/// What the Settings screen's one-press grant gives.
+const ALL_SCREENS_TIP: &str = "Every app-wide permission: everything this agent may read and change \
+    in Zeus itself. Turning it off takes all of them away again.";
+
 /// A capability the user asked for once, waiting for the second press.
 ///
 /// Tier 3 is the tier that moves value and is hard to undo, so it is the one that states its
@@ -173,6 +182,39 @@ impl ProfileEditor {
       let text = RichText::new(intro).size(normal);
       let label = Label::text(text).wrap();
       ui.add(label);
+
+      ui.add_space(theme.spacing.sm);
+
+      // One press for every switch under it: a harness that is meant to work in the app itself would
+      // otherwise need both verbs on each of the sixteen screens by hand.
+      let mut all = all_screens(profile);
+
+      let (row, chip) = switch_row(ui, theme, ALL_SCREENS_TIP, |ui| {
+         ui.add(Checkbox::new(
+            &mut all,
+            RichText::new("All permissions").size(theme.typography.normal),
+         ))
+      });
+
+      ui.ctx().accesskit_node_builder(row.id, |node| {
+         node.set_description(ALL_SCREENS_TIP);
+      });
+
+      ui.ctx().accesskit_node_builder(chip.id, |node| {
+         node.set_label("What all permissions means");
+      });
+
+      if row.changed() {
+         if all {
+            for cap in CAPABILITIES.iter().filter(|entry| entry.scope == CapabilityScope::Global) {
+               apply(profile, cap.name, None, true);
+            }
+         } else {
+            profile.screens.clear();
+         }
+
+         edited.changed = true;
+      }
 
       if let Some(sentence) = self.pending_block(profile, theme, ui) {
          edited.notice = Some(sentence);
@@ -389,30 +431,65 @@ impl ProfileEditor {
          ui.spacing_mut().item_spacing = vec2(theme.spacing.sm, theme.spacing.xs);
 
          let mut allow = enabled;
+         let mut all = all_wallet(profile, address);
 
          let sentence = "Off means every switch below is ignored for this wallet.";
 
          // The master switch says what it turns off on its own chip, like every switch under it: a
          // paragraph under it was the one caption left on this dialog, and the row it cost pushed the
          // first section down the body.
-         let (row, chip) = switch_row(ui, theme, sentence, |ui| {
-            ui.add(Checkbox::new(
-               &mut allow,
-               RichText::new("Allow this wallet").size(theme.typography.normal),
-            ))
-         });
+         //
+         // The one-press grant rides on the master switch's own line rather than under it: both answer
+         // the same question about the same wallet, so a reader compares them instead of reading down
+         // to a second line.
+         let (allow_row, all_row) = ui
+            .horizontal(|ui| {
+               ui.spacing_mut().item_spacing.x = theme.spacing.xs;
 
-         ui.ctx().accesskit_node_builder(row.id, |node| {
-            node.set_description(sentence);
-         });
+               let allow_row = switch_in_row(
+                  ui,
+                  theme,
+                  "Allow this wallet",
+                  "What allowing this wallet means",
+                  sentence,
+                  &mut allow,
+               );
 
-         ui.ctx().accesskit_node_builder(chip.id, |node| {
-            node.set_label("What allowing this wallet means");
-         });
+               ui.add_space(theme.spacing.lg);
 
-         if row.changed() {
+               let all_row = switch_in_row(
+                  ui,
+                  theme,
+                  "All permissions",
+                  "What all permissions means",
+                  ALL_WALLET_TIP,
+                  &mut all,
+               );
+
+               (allow_row, all_row)
+            })
+            .inner;
+
+         if allow_row.changed() {
             let grant = profile.wallets.entry(address).or_default();
             grant.enabled = allow;
+            changed = true;
+         }
+
+         if all_row.changed() {
+            let grant = profile.wallets.entry(address).or_default();
+
+            if all {
+               grant.enabled = true;
+               grant.caps = wallet_caps().collect();
+               grant.tokens = TokenScope::All;
+               grant.nfts = NftScope::All;
+            } else {
+               grant.caps.clear();
+               grant.tokens = TokenScope::None;
+               grant.nfts = NftScope::None;
+            }
+
             changed = true;
          }
 
@@ -985,6 +1062,42 @@ fn apply(profile: &mut AgentProfile, name: &str, address: Option<Address>, on: b
    }
 }
 
+/// Every capability one wallet can hold, in the order the catalog lists them.
+fn wallet_caps() -> impl Iterator<Item = String> {
+   CAPABILITIES
+      .iter()
+      .filter(|entry| entry.scope == CapabilityScope::Wallet)
+      .map(|entry| entry.name.to_owned())
+}
+
+/// Whether `address` holds every switch, with every token and every NFT allowed to leave it.
+///
+/// Read from the grant rather than stored: a wallet a user then narrows by hand shows the box unticked,
+/// because what it says is what the grant is and not what was pressed last.
+fn all_wallet(profile: &AgentProfile, address: Address) -> bool {
+   let Some(grant) = profile.wallets.get(&address) else {
+      return false;
+   };
+
+   grant.enabled
+      && grant.tokens == TokenScope::All
+      && grant.nfts == NftScope::All
+      && wallet_caps().all(|name| grant.caps.contains(&name))
+}
+
+/// Whether every app-wide switch is on.
+fn all_screens(profile: &AgentProfile) -> bool {
+   CAPABILITIES
+      .iter()
+      .filter(|entry| entry.scope == CapabilityScope::Global)
+      .all(|entry| {
+         profile
+            .screens
+            .get(entry.name)
+            .is_some_and(|grant| grant.is_granted(entry.verb()))
+      })
+}
+
 /// The word on a Settings screen's switch: the screen, then the capability inside it.
 ///
 /// The last segment of the capability's name, not its verb: `settings.wallets.derive` and
@@ -1070,6 +1183,36 @@ fn chain_name(chain: u64) -> String {
       Ok(chain) => chain.name().to_owned(),
       Err(_) => format!("chain {chain}"),
    }
+}
+
+/// One switch and the chip that says what it covers, drawn into the row that already holds them.
+///
+/// [`switch_row`] opens a row of its own for a single switch; this one is for the pair of master
+/// switches that belong on one line, where a row each would read as two separate questions.
+fn switch_in_row(
+   ui: &mut Ui,
+   theme: &Theme,
+   text: &str,
+   chip_name: &str,
+   says: &'static str,
+   on: &mut bool,
+) -> Response {
+   let row = ui.add(Checkbox::new(
+      on,
+      RichText::new(text).size(theme.typography.normal),
+   ));
+
+   let chip = q_mark(ui, theme, says);
+
+   ui.ctx().accesskit_node_builder(row.id, |node| {
+      node.set_description(says);
+   });
+
+   ui.ctx().accesskit_node_builder(chip.id, |node| {
+      node.set_label(chip_name);
+   });
+
+   row
 }
 
 /// One switch and the question mark that says what it covers, on one line.
