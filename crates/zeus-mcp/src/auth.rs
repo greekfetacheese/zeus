@@ -1,21 +1,34 @@
 //! Who is calling: one bearer token, hashed and compared, then the profile's own switches.
 //!
-//! The token is a credential the app owner minted and pasted into a harness, so the only thing stored
-//! beside the profile is its hash. Verification is therefore a scan of the stored hashes with a
-//! constant-time comparison each: there is no map from hash to profile, because a hash is not an index
-//! anyone else could use.
+//! A profile's token is a credential the app owner mints, and the only thing stored beside the profile
+//! is its hash. A stdio bridge presents a per-run token instead: its plaintext lives only in the
+//! owner-only session card and its hash only in this process, so the profile store still keeps only the
+//! profile's own hash. Verification is a scan of the stored hashes with a constant-time comparison
+//! each: there is no map from hash to profile, because a hash is not an index anyone else could use.
 //!
 //! Binding to loopback is not an authentication boundary, so every request is authenticated — the
 //! stateless revision has no session to bind anything to, which settles the question rather than
 //! complicating it.
 
 use std::fmt;
-use zeus_core::agent::{AgentProfile, AgentProfileStore, verify_token};
+use zeus_core::agent::{AgentProfile, AgentProfileId, AgentProfileStore, verify_token};
 
 /// One authenticated caller: the profile whose credential matched.
 #[derive(Clone, Debug)]
 pub struct Caller {
    pub profile: AgentProfile,
+}
+
+/// One per-run credential the stdio bridge presents for a profile.
+///
+/// It is a second way to authenticate as `profile`, but unlike the profile's own token it lives only
+/// in this process and in the owner-only session file. The hash is what the listener compares; the
+/// plaintext is kept so a refresh can rewrite the card without re-reading the store.
+#[derive(Clone, Debug)]
+pub(crate) struct BridgeCredential {
+   pub profile: AgentProfileId,
+   pub hash: [u8; 32],
+   pub token: String,
 }
 
 /// Why a request was not authenticated.
@@ -62,10 +75,10 @@ impl AuthError {
    pub const fn hint(self) -> &'static str {
       match self {
          Self::Missing | Self::Malformed | Self::Unknown => {
-            "Copy the token from Settings → Agents in Zeus, into the harness's header."
+            "Open Settings → Agents → Connect in Zeus and re-copy the bridge command, or the token an HTTP client uses."
          }
          Self::Disabled => "Turn the profile back on in Settings → Agents in Zeus.",
-         Self::Expired => "Rotate the token in Settings → Agents in Zeus, then update the harness.",
+         Self::Expired => "Extend or rotate the credential in Settings → Agents in Zeus.",
       }
    }
 }
@@ -81,17 +94,27 @@ impl fmt::Display for AuthError {
 /// The profile is read from the store on every request rather than cached: a switch turned off, an
 /// expiry moved forward or a rotated token has to take effect on the next call, and there is no session
 /// that could hold a stale copy.
-pub fn authenticate(
+pub(crate) fn authenticate(
    store: &AgentProfileStore,
+   bridge: &[BridgeCredential],
    header: Option<&str>,
    now: u64,
 ) -> Result<Caller, AuthError> {
    let token = bearer(header)?;
 
+   // A long-lived profile token is the first answer, and the bridge's per-run token is the second.
+   // The bridge entry names the profile, but its switches are read from the store now: a profile
+   // disabled or expired while the bridge was running is refused like any other caller.
    let profile = store
       .profiles()
       .into_iter()
       .find(|profile| verify_token(&profile.token_hash, token))
+      .or_else(|| {
+         bridge
+            .iter()
+            .find(|credential| verify_token(&credential.hash, token))
+            .and_then(|credential| store.profile(&credential.profile))
+      })
       .ok_or(AuthError::Unknown)?;
 
    if !profile.enabled {
@@ -146,7 +169,13 @@ mod tests {
       let (profile, token) = profile_with_token();
       let (store, _) = store_with(profile.clone());
 
-      let caller = authenticate(&store, Some(&format!("Bearer {token}")), 10).expect("the token");
+      let caller = authenticate(
+         &store,
+         &[],
+         Some(&format!("Bearer {}", token.as_str())),
+         10,
+      )
+      .expect("the token");
       assert_eq!(caller.profile.id, profile.id);
    }
 
@@ -155,7 +184,7 @@ mod tests {
       let (profile, token) = profile_with_token();
       let (store, _) = store_with(profile);
 
-      assert!(authenticate(&store, Some(&format!("bearer {token} ")), 10).is_ok());
+      assert!(authenticate(&store, &[], Some(&format!("bearer {token} ")), 10).is_ok());
    }
 
    #[test]
@@ -164,17 +193,87 @@ mod tests {
       let (store, _) = store_with(profile);
 
       assert_eq!(
-         authenticate(&store, None, 10).err(),
+         authenticate(&store, &[], None, 10).err(),
          Some(AuthError::Missing)
       );
       assert_eq!(
-         authenticate(&store, Some("token"), 10).err(),
+         authenticate(&store, &[], Some("token"), 10).err(),
          Some(AuthError::Malformed)
       );
       assert_eq!(
          authenticate(
             &store,
+            &[],
             Some(&format!("Bearer zk_{}", "0".repeat(64))),
+            10
+         )
+         .err(),
+         Some(AuthError::Unknown)
+      );
+   }
+
+   #[test]
+   fn a_bridge_token_finds_the_profile_it_was_minted_for() {
+      let (profile, _) = profile_with_token();
+      let (store, _) = store_with(profile.clone());
+      let (token, hash) = generate_token();
+      let bridge = vec![BridgeCredential {
+         profile: profile.id.clone(),
+         hash,
+         token: token.as_str().to_owned(),
+      }];
+
+      let caller = authenticate(
+         &store,
+         &bridge,
+         Some(&format!("Bearer {}", token.as_str())),
+         10,
+      )
+      .expect("the bridge token");
+      assert_eq!(caller.profile.id, profile.id);
+   }
+
+   #[test]
+   fn a_bridge_token_does_not_revive_a_disabled_profile() {
+      let (mut profile, _) = profile_with_token();
+      profile.enabled = false;
+      let (store, _) = store_with(profile.clone());
+      let (token, hash) = generate_token();
+      let bridge = vec![BridgeCredential {
+         profile: profile.id.clone(),
+         hash,
+         token: token.as_str().to_owned(),
+      }];
+
+      assert_eq!(
+         authenticate(
+            &store,
+            &bridge,
+            Some(&format!("Bearer {}", token.as_str())),
+            10
+         )
+         .err(),
+         Some(AuthError::Disabled)
+      );
+   }
+
+   #[test]
+   fn a_bridge_token_for_a_deleted_profile_is_unknown() {
+      let (profile, _) = profile_with_token();
+      let (store, _) = store_with(profile.clone());
+      let (token, hash) = generate_token();
+      store.remove(&profile.id);
+      let bridge = vec![BridgeCredential {
+         profile: profile.id.clone(),
+         hash,
+         token: token.as_str().to_owned(),
+      }];
+
+      assert_eq!(
+         authenticate(
+            &store,
+            &bridge,
+            Some(&format!("Bearer {}", token.as_str())),
             10
          )
          .err(),
@@ -189,7 +288,13 @@ mod tests {
       let (store, _) = store_with(profile.clone());
 
       assert_eq!(
-         authenticate(&store, Some(&format!("Bearer {token}")), 10).err(),
+         authenticate(
+            &store,
+            &[],
+            Some(&format!("Bearer {}", token.as_str())),
+            10
+         )
+         .err(),
          Some(AuthError::Disabled)
       );
 
@@ -198,7 +303,13 @@ mod tests {
       let (store, _) = store_with(profile);
 
       assert_eq!(
-         authenticate(&store, Some(&format!("Bearer {token}")), 10).err(),
+         authenticate(
+            &store,
+            &[],
+            Some(&format!("Bearer {}", token.as_str())),
+            10
+         )
+         .err(),
          Some(AuthError::Expired)
       );
    }

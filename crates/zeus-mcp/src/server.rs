@@ -11,7 +11,7 @@
 //! had is answered "the agent server was stopped" rather than served. Two listeners can run in one process
 //! over one path, so a stop removes the card only when the card names the listener that is stopping.
 
-use crate::auth::{AuthError, Caller, authenticate};
+use crate::auth::{AuthError, BridgeCredential, Caller, authenticate};
 use crate::error::ProtocolError;
 use crate::limit::RateLimiter;
 use crate::now_secs;
@@ -23,6 +23,7 @@ use crate::resources;
 use crate::tools::{self, Call};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -37,6 +38,7 @@ use warp::http::header::{HeaderValue, WWW_AUTHENTICATE};
 use warp::reply::Response;
 use warp::{Filter, Rejection, Reply};
 use zeus_core::ZeusCtx;
+use zeus_core::agent::generate_token;
 use zeus_core::persisted::{PersistedFile, ensure_data_dir, file_path};
 use zeus_core::write_private_atomic;
 
@@ -89,6 +91,10 @@ impl ServerConfig {
 /// be the switch.
 pub struct ServerHandle {
    port: u16,
+   ctx: ZeusCtx,
+   bridge: Arc<Mutex<Vec<BridgeCredential>>>,
+   started_at: u64,
+   version: String,
    stopping: Arc<AtomicBool>,
    task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -99,12 +105,18 @@ impl ServerHandle {
       let listener = bind(config.preferred_port)?;
       let port = listener.local_addr()?.port();
       let started_at = now_secs();
+      let version = config.ops.app_info().version;
+      let ctx = config.ctx.clone();
+      let credentials = bridge_tokens_for(&config.ctx);
+      let tokens = token_map(&credentials);
+      let bridge = Arc::new(Mutex::new(credentials));
 
       let card = SessionCard {
          port,
          pid: process::id(),
-         version: config.ops.app_info().version,
+         version: version.clone(),
          started_at,
+         tokens,
       };
 
       if let Err(e) = write_card(&card) {
@@ -120,6 +132,7 @@ impl ServerHandle {
          port,
          started_at,
          rate: RateLimiter::standard(),
+         bridge: bridge.clone(),
          stopping: stopping.clone(),
       });
 
@@ -140,6 +153,10 @@ impl ServerHandle {
 
       Ok(Self {
          port,
+         ctx,
+         bridge,
+         started_at,
+         version,
          stopping,
          task: Mutex::new(Some(task)),
       })
@@ -148,6 +165,59 @@ impl ServerHandle {
    /// The port the listener actually holds.
    pub fn port(&self) -> u16 {
       self.port
+   }
+
+   /// Rebuild the per-run bridge credentials from the live profile store and rewrite the session card.
+   ///
+   /// Existing credentials are kept, so opening the Agents page or adding a profile does not rotate the
+   /// tokens of bridges that are already running; only a new profile, a deleted one, or a profile that
+   /// was switched off changes the card. The card is rewritten on every call because a failed write is
+   /// retried here rather than waiting for another profile edit; the file is tiny and owner-only.
+   pub fn refresh_bridge_tokens(&self) -> Result<(), String> {
+      if self.stopping.load(Ordering::SeqCst) {
+         return Ok(());
+      }
+
+      let profiles: Vec<_> = self
+         .ctx
+         .agent_profiles()
+         .profiles()
+         .into_iter()
+         .filter(|profile| profile.enabled)
+         .collect();
+
+      let mut credentials = self.bridge.lock().unwrap_or_else(|error| error.into_inner());
+      let mut next = Vec::with_capacity(profiles.len());
+
+      for profile in profiles {
+         if let Some(existing) =
+            credentials.iter().find(|credential| credential.profile == profile.id)
+         {
+            next.push(existing.clone());
+            continue;
+         }
+
+         let (token, hash) = generate_token();
+         next.push(BridgeCredential {
+            profile: profile.id,
+            hash,
+            token: token.as_str().to_owned(),
+         });
+      }
+
+      let tokens = token_map(&next);
+      *credentials = next;
+      drop(credentials);
+
+      let card = SessionCard {
+         port: self.port,
+         pid: process::id(),
+         version: self.version.clone(),
+         started_at: self.started_at,
+         tokens,
+      };
+
+      write_card(&card).map_err(|error| error.to_string())
    }
 
    pub fn status(&self) -> ServerStatus {
@@ -196,6 +266,7 @@ struct Server {
    port: u16,
    started_at: u64,
    rate: RateLimiter,
+   bridge: Arc<Mutex<Vec<BridgeCredential>>>,
    stopping: Arc<AtomicBool>,
 }
 
@@ -224,8 +295,15 @@ impl Server {
    fn welcome(&self, header: Option<&str>) -> Result<Caller, Rejection> {
       let now = now_secs();
 
-      let caller = authenticate(&self.ctx.agent_profiles(), header, now)
-         .map_err(|error| refuse(Refusal::Anonymous(error)))?;
+      let bridge = self.bridge.lock().unwrap_or_else(|error| error.into_inner());
+      let caller = authenticate(
+         &self.ctx.agent_profiles(),
+         bridge.as_slice(),
+         header,
+         now,
+      )
+      .map_err(|error| refuse(Refusal::Anonymous(error)))?;
+      drop(bridge);
 
       self
          .rate
@@ -692,6 +770,21 @@ struct SessionCard {
    pid: u32,
    version: String,
    started_at: u64,
+   /// One per-run token per enabled profile, keyed by profile id. The stdio bridge reads this rather
+   /// than a static port and long-lived token in its harness config.
+   #[serde(default)]
+   tokens: BTreeMap<String, String>,
+}
+
+/// The part of the session card the stdio bridge reads.
+///
+/// The rest of the card identifies the listener that wrote it; a bridge needs only where to connect
+/// and the per-run credential for the profile it was started for.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BridgeSession {
+   pub port: u16,
+   #[serde(default)]
+   pub tokens: BTreeMap<String, String>,
 }
 
 fn card_path() -> Result<PathBuf, anyhow::Error> {
@@ -702,6 +795,36 @@ fn write_card(card: &SessionCard) -> Result<(), anyhow::Error> {
    ensure_data_dir()?;
    let bytes = serde_json::to_vec_pretty(card)?;
    write_private_atomic(&card_path()?, &bytes)
+}
+
+/// The per-run bridge tokens for every enabled profile.
+fn bridge_tokens_for(ctx: &ZeusCtx) -> Vec<BridgeCredential> {
+   ctx.agent_profiles()
+      .profiles()
+      .into_iter()
+      .filter(|profile| profile.enabled)
+      .map(|profile| {
+         let (token, hash) = generate_token();
+         BridgeCredential {
+            profile: profile.id,
+            hash,
+            token: token.as_str().to_owned(),
+         }
+      })
+      .collect()
+}
+
+/// The card's id-to-token map for one credential set.
+fn token_map(credentials: &[BridgeCredential]) -> BTreeMap<String, String> {
+   credentials
+      .iter()
+      .map(|credential| {
+         (
+            credential.profile.to_string(),
+            credential.token.clone(),
+         )
+      })
+      .collect()
 }
 
 /// Remove the card, if it is this listener's.

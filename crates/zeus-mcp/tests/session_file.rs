@@ -4,9 +4,10 @@
 //! file cannot share a process with tests that start and stop servers of their own — one of them would
 //! delete the file out from under it. One binary, one server, one file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zeus_core::ZeusCtx;
+use zeus_core::agent::{AgentProfile, generate_token};
 use zeus_mcp::{NoOps, ServerConfig, ServerHandle, ServerStatus};
 
 /// A working directory of this binary's own, so `data/` is never the repository's.
@@ -25,7 +26,12 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
    workspace();
 
    let ctx = ZeusCtx::new(tokio::runtime::Handle::current());
+   let (_, hash) = generate_token();
+   let profile = AgentProfile::new("Bridge test", hash, 0);
 
+   ctx.agent_profiles().insert(profile.clone());
+
+   let check = ctx.clone();
    let mut config = ServerConfig::new(
       ctx,
       Arc::new(NoOps),
@@ -38,9 +44,7 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
    let path = zeus_core::persisted::file_path(zeus_core::persisted::PersistedFile::Mcp)
       .expect("the rendezvous path");
 
-   let card: serde_json::Value =
-      serde_json::from_slice(&std::fs::read(&path).expect("a written session file"))
-         .expect("a JSON session file");
+   let card = read_card(&path);
 
    assert_eq!(
       card.get("port").and_then(serde_json::Value::as_u64),
@@ -52,6 +56,12 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
       Some(u64::from(std::process::id()))
    );
 
+   let first = card
+      .pointer(&format!("/tokens/{}", profile.id))
+      .and_then(serde_json::Value::as_str)
+      .expect("a bridge token for the enabled profile")
+      .to_owned();
+
    #[cfg(unix)]
    {
       use std::os::unix::fs::PermissionsExt;
@@ -61,6 +71,33 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
       assert_eq!(mode, 0o600, "the session file must be owner-only");
    }
 
+   // Switching the profile off removes its bridge token; switching it back on mints a fresh one,
+   // never the token that was already on disk.
+   assert!(check.agent_profiles().set_enabled(&profile.id, false));
+   server.refresh_bridge_tokens().expect("the card is rewritten");
+
+   assert!(
+      read_card(&path)
+         .get("tokens")
+         .and_then(serde_json::Value::as_object)
+         .is_some_and(|tokens| tokens.is_empty()),
+      "a disabled profile has no bridge credential"
+   );
+
+   assert!(check.agent_profiles().set_enabled(&profile.id, true));
+   server.refresh_bridge_tokens().expect("the card is rewritten");
+
+   let second = read_card(&path)
+      .pointer(&format!("/tokens/{}", profile.id))
+      .and_then(serde_json::Value::as_str)
+      .expect("a fresh bridge token")
+      .to_owned();
+
+   assert_ne!(
+      first, second,
+      "a re-enabled profile gets a new per-run token"
+   );
+
    server.stop();
 
    assert_eq!(server.status(), ServerStatus::Stopped);
@@ -68,4 +105,9 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
       !path.exists(),
       "the session file must be gone after a stop"
    );
+}
+
+fn read_card(path: &Path) -> serde_json::Value {
+   serde_json::from_slice(&std::fs::read(path).expect("a written session file"))
+      .expect("a JSON session file")
 }

@@ -31,4 +31,4 @@ pub use auth::{AuthError, Caller};
 pub use error::{ErrorCode, ProtocolError, ToolError};
 pub use ops::{AgentOps, AppInfo, BinScreen, Handback, NoOps, OpsFuture, PoolRequest, PoolVersion};
 pub use probe::Report;
-pub use server::{PREFERRED_PORT, ServerConfig, ServerHandle, ServerStatus};
+pub use server::{BridgeSession, PREFERRED_PORT, ServerConfig, ServerHandle, ServerStatus};
