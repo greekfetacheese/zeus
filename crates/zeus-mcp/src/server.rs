@@ -91,11 +91,24 @@ impl ServerConfig {
 /// be the switch.
 pub struct ServerHandle {
    port: u16,
+   sessions: BridgeSessions,
+   stopping: Arc<AtomicBool>,
+   task: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// A cloneable, context-free handle to the per-run bridge credentials and the card that carries them.
+///
+/// The Agents page draws under the context write lock, so it cannot wait for a disk write there and it
+/// must not read the context from the worker. This handle carries exactly what the refresh needs --
+/// the credentials behind their mutex and the card's identity -- and nothing that would re-enter the
+/// frame's lock.
+#[derive(Clone)]
+pub struct BridgeSessions {
+   port: u16,
    bridge: Arc<Mutex<Vec<BridgeCredential>>>,
    started_at: u64,
    version: String,
    stopping: Arc<AtomicBool>,
-   task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ServerHandle {
@@ -124,6 +137,13 @@ impl ServerHandle {
       }
 
       let stopping = Arc::new(AtomicBool::new(false));
+      let sessions = BridgeSessions {
+         port,
+         bridge: bridge.clone(),
+         started_at,
+         version: version.clone(),
+         stopping: stopping.clone(),
+      };
       let server = Arc::new(Server {
          ctx: config.ctx,
          ops: config.ops,
@@ -151,9 +171,7 @@ impl ServerHandle {
 
       Ok(Self {
          port,
-         bridge,
-         started_at,
-         version,
+         sessions,
          stopping,
          task: Mutex::new(Some(task)),
       })
@@ -164,53 +182,14 @@ impl ServerHandle {
       self.port
    }
 
-   /// Rebuild the per-run bridge credentials from the profiles the caller hands it and rewrite the
-   /// session card.
-   ///
-   /// The caller passes the profiles rather than this handle reading them: the GUI draws the Agents
-   /// page while holding the context write lock, and re-entering that lock here would deadlock the
-   /// frame. Existing credentials are kept, so opening the Agents page or adding a profile does not
-   /// rotate the tokens of bridges that are already running; only a new profile, a deleted one, or a
-   /// profile that was switched off changes the card. The card is rewritten on every call because a
-   /// failed write is retried here rather than waiting for another profile edit; the file is tiny and
-   /// owner-only.
+   /// A cloneable handle for the blocking refresh the Agents page spawns.
+   pub fn bridge_sessions(&self) -> BridgeSessions {
+      self.sessions.clone()
+   }
+
+   /// Synchronous refresh, for tests and callers that are already off the frame.
    pub fn refresh_bridge_tokens(&self, profiles: &[AgentProfile]) -> Result<(), String> {
-      if self.stopping.load(Ordering::SeqCst) {
-         return Ok(());
-      }
-
-      let mut credentials = self.bridge.lock().unwrap_or_else(|error| error.into_inner());
-      let mut next = Vec::with_capacity(profiles.len());
-
-      for profile in profiles.iter().filter(|profile| profile.enabled) {
-         if let Some(existing) =
-            credentials.iter().find(|credential| credential.profile == profile.id)
-         {
-            next.push(existing.clone());
-            continue;
-         }
-
-         let (token, hash) = generate_token();
-         next.push(BridgeCredential {
-            profile: profile.id.clone(),
-            hash,
-            token: token.as_str().to_owned(),
-         });
-      }
-
-      let tokens = token_map(&next);
-      *credentials = next;
-      drop(credentials);
-
-      let card = SessionCard {
-         port: self.port,
-         pid: process::id(),
-         version: self.version.clone(),
-         started_at: self.started_at,
-         tokens,
-      };
-
-      write_card(&card).map_err(|error| error.to_string())
+      self.sessions.refresh(profiles)
    }
 
    pub fn status(&self) -> ServerStatus {
@@ -237,7 +216,11 @@ impl ServerHandle {
          task.abort();
       }
 
+      // Hold the lock the refresh writes the card under, so a refresh that already passed its stopped
+      // check cannot put the card back after this removal.
+      let _bridge = self.sessions.bridge.lock().unwrap_or_else(|error| error.into_inner());
       remove_card(self.port);
+      drop(_bridge);
 
       tracing::info!(
          "Zeus agent server stopped (was on 127.0.0.1:{})",
@@ -249,6 +232,63 @@ impl ServerHandle {
 impl Drop for ServerHandle {
    fn drop(&mut self) {
       self.stop();
+   }
+}
+
+impl BridgeSessions {
+   /// Rebuild the per-run bridge credentials from the profiles the caller hands it and rewrite the
+   /// session card.
+   ///
+   /// The caller passes the profiles rather than this handle reading them: the GUI draws the Agents
+   /// page while holding the context write lock, and re-entering that lock here would deadlock the
+   /// frame. Existing credentials are kept, so opening the Agents page or adding a profile does not
+   /// rotate the tokens of bridges that are already running; only a new profile, a deleted one, or a
+   /// profile that was switched off changes the card. The card is rewritten on every call because a
+   /// failed write is retried here rather than waiting for another profile edit; the file is tiny and
+   /// owner-only.
+   pub fn refresh(&self, profiles: &[AgentProfile]) -> Result<(), String> {
+      if self.stopping.load(Ordering::SeqCst) {
+         return Ok(());
+      }
+
+      let mut credentials = self.bridge.lock().unwrap_or_else(|error| error.into_inner());
+      let mut next = Vec::with_capacity(profiles.len());
+
+      for profile in profiles.iter().filter(|profile| profile.enabled) {
+         if let Some(existing) =
+            credentials.iter().find(|credential| credential.profile == profile.id)
+         {
+            next.push(existing.clone());
+            continue;
+         }
+
+         let (token, hash) = generate_token();
+         next.push(BridgeCredential {
+            profile: profile.id.clone(),
+            hash,
+            token: token.as_str().to_owned(),
+         });
+      }
+
+      let tokens = token_map(&next);
+      *credentials = next;
+
+      // The card write is inside the lock so a stop cannot remove the card between this check and the
+      // write; the stop takes the same lock before removing. The lock is also why the HTTP side can
+      // keep authenticating while the blocking task runs: it is released before the return.
+      if self.stopping.load(Ordering::SeqCst) {
+         return Ok(());
+      }
+
+      let card = SessionCard {
+         port: self.port,
+         pid: process::id(),
+         version: self.version.clone(),
+         started_at: self.started_at,
+         tokens,
+      };
+
+      write_card(&card).map_err(|error| error.to_string())
    }
 }
 

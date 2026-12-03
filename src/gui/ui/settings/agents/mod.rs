@@ -499,15 +499,20 @@ impl AgentsUi {
       // visit adds a new profile's per-run token to the card and keeps existing ones unchanged.
       if self.bridge_refreshed.as_ref() != Some(&profile.id) {
          if let Some(server) = server.as_ref() {
-            // The page already holds the context write lock; hand the profiles over rather than
-            // letting the handle re-enter that lock.
+            // The page holds the context write lock, so the refresh goes to a blocking thread: card
+            // writing is disk I/O and must never run on the frame. The task gets only the profiles and
+            // a context-free handle; a failure is announced from the worker.
             let profiles = ctx.agent_profiles.profiles();
+            let sessions = server.bridge_sessions();
 
-            if let Err(error) = server.refresh_bridge_tokens(&profiles) {
-               self.notice = Some(format!(
-                  "Could not prepare the bridge session: {error}"
-               ));
-            }
+            crate::runtime::rt().spawn_blocking(move || {
+               if let Err(error) = sessions.refresh(&profiles) {
+                  tracing::warn!("Could not prepare the bridge session: {error}");
+                  crate::core::ui::announce(&format!(
+                     "Could not prepare the bridge session: {error}"
+                  ));
+               }
+            });
          }
 
          self.bridge_refreshed = Some(profile.id.clone());
