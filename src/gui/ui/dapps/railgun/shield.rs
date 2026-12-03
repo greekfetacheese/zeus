@@ -2319,7 +2319,6 @@ pub(crate) async fn shield(
          ens_recipient: recipient_guard,
          priority: env.priority,
          authority: env.authority.clone(),
-         capability: env.capability,
          // A shield moves one asset and trades nothing: the promise is the amount, and the simulation
          // says whether all of it entered the pool.
          promise,

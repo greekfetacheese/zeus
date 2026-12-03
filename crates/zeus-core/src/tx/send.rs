@@ -265,10 +265,6 @@ pub struct SendTxOptions {
    /// answers states the user's own choice — and `None` keeps the ceiling and tip that path used before a
    /// caller could name one.
    pub priority: Option<PriorityTier>,
-   /// The switch a granted call was admitted under, when its flow carries one. The entry decided that
-   /// call, and the profile is read again here, so a switch turned off while the flow was building its
-   /// transaction is a withdrawal like any other. `None` is every flow that does not carry one.
-   pub capability: Option<&'static str>,
    /// What this transaction promised to do, when the flow knows it.
    ///
    /// The analysis can say what moved; only the flow knows what was *asked* for — the quote a swap was
@@ -630,45 +626,50 @@ pub async fn confirm_tx(
          anyhow!("The agent profile that asked for this transaction is no longer present")
       })?;
 
-      // The switch the call entered under, read again with the profile: a shield into a note somebody
-      // else owns needs `wallet.write.shield_to`, and unticking it while the flow was building the
-      // transaction has to be a withdrawal rather than a grant that travelled with the request.
-      if let Some(capability) = opts.capability
-         && !profile.allows(analysis.sender, capability)
-      {
-         return Err(
-            AgentDenial(Denial::NotGranted {
-               capability: capability.to_owned(),
-               wallet: Some(analysis.sender),
-            })
-            .into(),
-         );
-      }
-
+      // The decision first, so a wallet with no grant at all is refused as that rather than as a
+      // missing switch. Only a granted wallet can be missing the capability it was admitted under.
       match authorise(&ctx, &profile, analysis, opts.promise.as_ref()) {
-         Decision::Allowed { prompt: false } => {
-            // The tier the grant asked for, when it asked for one. `None` keeps the tip and the ceiling
-            // this path has always used, so a grant that names no tier sends exactly as it did before
-            // the parameter existed.
-            let (tip, ceiling) = match opts.priority {
-               Some(tier) => (
-                  tiers
-                     .map(|tiers| NumericValue::format_to_gwei(tiers.tip(tier)))
-                     .unwrap_or(priority_fee),
-                  tier.fee_ceiling_bps(),
-               ),
-               None => (priority_fee, PriorityTier::Fast.fee_ceiling_bps()),
-            };
+         Decision::Allowed { prompt } => {
+            // The switch the call entered under, read again with the profile: a shield into a note
+            // somebody else owns needs `wallet.write.shield_to`, and unticking it while the flow was
+            // building the transaction has to be a withdrawal rather than a grant that travelled with
+            // the request. It travels on the authority, so a flow cannot hand this gate a grant
+            // without it.
+            if let Some(capability) = authority.capability()
+               && !profile.allows(analysis.sender, capability)
+            {
+               return Err(
+                  AgentDenial(Denial::NotGranted {
+                     capability: capability.to_owned(),
+                     wallet: Some(analysis.sender),
+                  })
+                  .into(),
+               );
+            }
 
-            return Ok(ConfirmedTx {
-               priority_fee: tip,
-               gas_limit: default_gas_limit(analysis.gas_used),
-               fee_ceiling_bps: ceiling,
-               clear_display: None,
-               review,
-            });
+            if !prompt {
+               // The tier the grant asked for, when it asked for one. `None` keeps the tip and the
+               // ceiling this path has always used, so a grant that names no tier sends exactly as it
+               // did before the parameter existed.
+               let (tip, ceiling) = match opts.priority {
+                  Some(tier) => (
+                     tiers
+                        .map(|tiers| NumericValue::format_to_gwei(tiers.tip(tier)))
+                        .unwrap_or(priority_fee),
+                     tier.fee_ceiling_bps(),
+                  ),
+                  None => (priority_fee, PriorityTier::Fast.fee_ceiling_bps()),
+               };
+
+               return Ok(ConfirmedTx {
+                  priority_fee: tip,
+                  gas_limit: default_gas_limit(analysis.gas_used),
+                  fee_ceiling_bps: ceiling,
+                  clear_display: None,
+                  review,
+               });
+            }
          }
-         Decision::Allowed { prompt: true } => {}
          // Nothing authorise can answer needs a human, but a flow that ever sees this must stop
          // rather than decide for them.
          Decision::NeedsUser { reason } => return Err(anyhow!(reason)),
@@ -1598,9 +1599,9 @@ mod tests {
       analysis
    }
 
-   fn on_behalf_of(profile: AgentProfileId) -> SendTxOptions {
+   fn on_behalf_of(profile: AgentProfileId, capability: &'static str) -> SendTxOptions {
       SendTxOptions {
-         authority: AgentEnv::agent(profile).authority,
+         authority: AgentEnv::agent(profile).with_capability(capability).authority,
          ..Default::default()
       }
    }
@@ -1629,7 +1630,7 @@ mod tests {
          true,
          ChainId::from(1u64),
          &analysis,
-         &on_behalf_of(id),
+         &on_behalf_of(id, "wallet.write.send"),
       )
       .await
       .expect("a granted send must not wait for a window");
@@ -1662,7 +1663,7 @@ mod tests {
          true,
          ChainId::from(1u64),
          &native_send(alice(), 21_000),
-         &on_behalf_of(id),
+         &on_behalf_of(id, "wallet.write.send"),
       )
       .await
       .expect_err("a wallet with no grant is refused");
@@ -1688,7 +1689,7 @@ mod tests {
          true,
          ChainId::from(1u64),
          &native_send(wallet, 21_000),
-         &on_behalf_of(id),
+         &on_behalf_of(id, "wallet.write.send"),
       )
       .await
       .expect_err("the native token is not in this grant");
@@ -1696,6 +1697,32 @@ mod tests {
       assert!(
          err.to_string().contains("token allowlist"),
          "{err}"
+      );
+   }
+
+   /// A switch withdrawn between admission and confirmation authorises nothing, even when the wallet
+   /// grant and the asset allowlist still hold.
+   #[tokio::test]
+   async fn a_capability_that_is_gone_is_refused() {
+      let ctx = unlocked();
+      let wallet = alice();
+      let profile = send_grant(wallet, ProfileMode::Authorized, Address::ZERO);
+      let id = profile.id.clone();
+      ctx.agent_profiles().insert(profile);
+
+      let err = confirm_tx(
+         ctx,
+         true,
+         ChainId::from(1u64),
+         &native_send(wallet, 21_000),
+         &on_behalf_of(id, "wallet.write.swap"),
+      )
+      .await
+      .expect_err("the grant carries send, not swap");
+
+      assert!(
+         err.to_string().contains("wallet.write.swap"),
+         "the refusal names the switch that withdrew: {err}"
       );
    }
 
@@ -1713,7 +1740,7 @@ mod tests {
          true,
          ChainId::from(1u64),
          &native_send(wallet, 21_000),
-         &on_behalf_of(id),
+         &on_behalf_of(id, "wallet.write.send"),
       )
       .await
       .expect_err("no UI is installed, so the prompt cannot open");
@@ -1743,7 +1770,7 @@ mod tests {
    #[tokio::test]
    async fn a_profile_that_is_gone_is_refused() {
       let ctx = unlocked();
-      let opts = on_behalf_of(AgentProfileId::generate());
+      let opts = on_behalf_of(AgentProfileId::generate(), "wallet.write.send");
 
       let err = confirm_tx(
          ctx,

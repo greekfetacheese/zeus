@@ -16,9 +16,6 @@ pub struct AgentEnv {
    /// The fee tier the request asked for. `None` is the user's own choice — the confirmation window asks
    /// them for it — and an agent's is the tier its call named.
    pub priority: Option<PriorityTier>,
-   /// The capability the call was admitted under. `None` is a flow no capability decided (the user's own
-   /// action, or a flow that carries none); `Some` is read again at the last gate, where the profile is.
-   pub capability: Option<&'static str>,
 }
 
 impl AgentEnv {
@@ -30,15 +27,22 @@ impl AgentEnv {
    /// An agent acting under `profile`'s grant.
    pub fn agent(profile: AgentProfileId) -> Self {
       Self {
-         authority: Some(AgentAuthority { profile }),
+         authority: Some(AgentAuthority {
+            profile,
+            capability: None,
+         }),
          priority: None,
-         capability: None,
       }
    }
 
    /// The same environment, naming the switch the call was admitted under.
+   ///
+   /// The switch is written onto the authority rather than beside it: a flow passes the authority to the
+   /// confirmation seam, so a flow cannot drop the capability it was admitted under on the way there.
    pub fn with_capability(mut self, capability: &'static str) -> Self {
-      self.capability = Some(capability);
+      if let Some(authority) = &mut self.authority {
+         authority.capability = Some(capability);
+      }
 
       self
    }
@@ -59,11 +63,20 @@ impl AgentEnv {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentAuthority {
    profile: AgentProfileId,
+   /// The catalog string the call was admitted under. The confirmation seam reads the profile again and
+   /// refuses when this switch is no longer held, so turning one off while a flow is building its
+   /// transaction is a withdrawal like any other. `None` is a flow that carries no capability.
+   capability: Option<&'static str>,
 }
 
 impl AgentAuthority {
    /// The profile that granted this action.
    pub fn profile(&self) -> &AgentProfileId {
       &self.profile
+   }
+
+   /// The switch the call was admitted under, when its flow carries one.
+   pub fn capability(&self) -> Option<&'static str> {
+      self.capability
    }
 }
