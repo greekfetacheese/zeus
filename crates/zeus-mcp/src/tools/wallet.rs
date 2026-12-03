@@ -168,7 +168,7 @@ fn set_delegation(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       let held = call.clone();
 
-      action::run(call, &arguments, async move {
+      action::run(call, "delegate_set", &arguments, async move {
          Ok(perform(&held, "delegate_set", capability, wanted).await?)
       })
       .await

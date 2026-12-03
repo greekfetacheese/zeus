@@ -31,7 +31,8 @@ pub const HISTORY: ToolSpec = ToolSpec {
    schema: r#"{"type": "object", "properties": {"wallet": {"type": "string",
       "description": "The wallet's address, as wallet_list shows it."}, "chain": {"type": "integer",
       "description": "Only this chain; every chain otherwise."}, "page": {"type": "integer",
-      "description": "Zero-based page number; 0 by default."}, "per_page": {"type": "integer",
+      "minimum": 0, "maximum": 1000000, "description": "Zero-based page number; 0 by default."},
+      "per_page": {"type": "integer",
       "description": "Rows per page, 1 to 100; 25 by default."}}, "required": ["wallet"],
       "additionalProperties": false}"#,
    annotations: Annotations::READ,
@@ -78,11 +79,28 @@ pub const SEND_NFT: ToolSpec = ToolSpec {
    call: send_nft,
 };
 
+/// The highest page number a history read accepts.
+///
+/// The read below multiplies the page by the rows per page and starts the window there, so a number this
+/// large is a malformed page rather than a slow one: it is refused here, where the refusal can name the
+/// bound, instead of overflowing in a store that does not expect to be asked.
+const MAX_PAGE: u64 = 1_000_000;
+
 fn history(call: &Call, arguments: Value) -> ToolFuture<'_> {
    Box::pin(async move {
       let wallet = wallet_argument(&arguments)?;
       let chain = chain_argument(&arguments)?;
-      let page = integer_argument(&arguments, "page", 0)? as usize;
+      let page = integer_argument(&arguments, "page", 0)?;
+
+      if page > MAX_PAGE {
+         return Err(
+            ToolError::validation(format!("page is at most {MAX_PAGE}")).with_hint(
+               "Start from page 0; a bound this high is not a page of any wallet's history.",
+            ),
+         );
+      }
+
+      let page = page as usize;
       let per_page = integer_argument(&arguments, "per_page", 25)? as usize;
 
       let value = call
@@ -127,7 +145,7 @@ fn send(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       let held = call.clone();
 
-      action::run(call, &arguments, async move {
+      action::run(call, "tx_send", &arguments, async move {
          Ok(perform(&held, "tx_send", capability, wanted).await?)
       })
       .await
@@ -150,7 +168,7 @@ fn send_nft(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       let held = call.clone();
 
-      action::run(call, &arguments, async move {
+      action::run(call, "tx_send_nft", &arguments, async move {
          Ok(perform(&held, "tx_send_nft", capability, wanted).await?)
       })
       .await

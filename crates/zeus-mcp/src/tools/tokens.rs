@@ -72,7 +72,9 @@ fn balance(call: &Call, arguments: Value) -> ToolFuture<'_> {
       })?;
       let address = required_address(&arguments, "token")?;
 
-      let token = tokens::resolve(&call.ctx, chain, address).await.map_err(token_error)?;
+      // A read may describe a token; adding one to the app's list is `settings.currencies.write`, so this
+      // resolves without filing the contract the caller named.
+      let token = tokens::resolve_for_read(&call.ctx, chain, address).await.map_err(token_error)?;
 
       tokens::refresh_balance(&call.ctx, wallet, chain, &token).await;
 

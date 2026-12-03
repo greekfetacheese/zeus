@@ -142,8 +142,10 @@ pub trait AgentOps: TxFlows {
 
    /// Install or remove the application-menu entry a `general` write asks for.
    ///
-   /// It is here rather than behind the settings writer because the installer is the binary's: a write
-   /// that recorded the flag without it would leave the file saying "on" with no entry beside it.
+   /// It is here rather than behind the settings writer because the installer is the binary's: the
+   /// edge validates the patch first and installs after that, so a refused patch never reaches the
+   /// menu, and a write that recorded the flag without the entry would still leave the file saying "on"
+   /// with no entry beside it.
    fn set_desktop_integration(&self, on: bool) -> Result<(), String> {
       let _ = on;
 

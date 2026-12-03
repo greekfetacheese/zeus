@@ -7,8 +7,9 @@
 //! through this file that reaches a tool without a profile.
 //!
 //! The stop path is real, which the app's own connector does not have: the switch takes the listener down
-//! and removes the rendezvous file, and a request that arrives on a connection the client already had is
-//! answered "the agent server was stopped" rather than served.
+//! and removes the rendezvous file it wrote, and a request that arrives on a connection the client already
+//! had is answered "the agent server was stopped" rather than served. Two listeners can run in one process
+//! over one path, so a stop removes the card only when the card names the listener that is stopping.
 
 use crate::auth::{AuthError, Caller, authenticate};
 use crate::error::ProtocolError;
@@ -20,7 +21,7 @@ use crate::protocol::jsonrpc::{self, Incoming};
 use crate::protocol::types;
 use crate::resources;
 use crate::tools::{self, Call};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::net::Ipv4Addr;
@@ -157,8 +158,11 @@ impl ServerHandle {
       }
    }
 
-   /// Stop serving: no new connection is accepted, the file that advertises the port is gone, and a
-   /// request that arrives on a connection the client already had is told why.
+   /// Stop serving: no new connection is accepted, the card that advertises *this* listener's port is
+   /// gone, and a request that arrives on a connection the client already had is told why.
+   ///
+   /// The card is removed only when it is this listener's own, because two servers can run in one process
+   /// over one path and stopping either must not delete the other's.
    pub fn stop(&self) {
       if self.stopping.swap(true, Ordering::SeqCst) {
          return;
@@ -170,7 +174,7 @@ impl ServerHandle {
          task.abort();
       }
 
-      remove_card();
+      remove_card(self.port);
 
       tracing::info!(
          "Zeus agent server stopped (was on 127.0.0.1:{})",
@@ -444,6 +448,21 @@ async fn handle_rejection(error: Rejection) -> Result<Response, Infallible> {
       return Ok(no_such_endpoint());
    }
 
+   // `content_length_limit` rejects a request that declares no length at all before it compares one, and
+   // an honest harness that framed its body differently is not a Zeus bug: it is told which header it
+   // owes, in the status HTTP has for exactly this.
+   if error.find::<warp::reject::LengthRequired>().is_some() {
+      let error = ProtocolError::new(
+         ProtocolError::INVALID_REQUEST,
+         "the request must declare a Content-Length header",
+      );
+
+      return Ok(json_reply(
+         StatusCode::LENGTH_REQUIRED,
+         &jsonrpc::error(None, &error),
+      ));
+   }
+
    if error.find::<warp::reject::PayloadTooLarge>().is_some() {
       let error = ProtocolError::new(
          ProtocolError::INVALID_REQUEST,
@@ -532,7 +551,7 @@ fn refusal_reply(refusal: &Refusal) -> Response {
          StatusCode::TOO_MANY_REQUESTS,
          &json!({"error": {
             "code": "RATE_LIMITED",
-            "message": "This credential has used its calls for the minute",
+            "message": "This credential has used its 120-call burst and its 120 calls a minute",
             "hint": "Wait the time in retry_after_ms, then retry.",
             "retry_after_ms": wait,
          }}),
@@ -664,7 +683,10 @@ fn bind(preferred: u16) -> Result<std::net::TcpListener, anyhow::Error> {
 }
 
 /// What the rendezvous file holds.
-#[derive(Serialize)]
+///
+/// The pid and the port are what make a card owned: `remove_card` reads them back and removes the file
+/// only when they name the listener that is stopping.
+#[derive(Serialize, Deserialize)]
 struct SessionCard {
    port: u16,
    pid: u32,
@@ -682,10 +704,29 @@ fn write_card(card: &SessionCard) -> Result<(), anyhow::Error> {
    write_private_atomic(&card_path()?, &bytes)
 }
 
-fn remove_card() {
+/// Remove the card, if it is this listener's.
+///
+/// A missing file is what a stop wants to leave behind, so it is not a failure. A file that names another
+/// listener, or that cannot be read back as a card at all, is left where it is: this listener did not write
+/// it, and nothing here can say it is stale.
+fn remove_card(port: u16) {
    let Ok(path) = card_path() else {
       return;
    };
+
+   let ours = match std::fs::read(&path) {
+      Ok(bytes) => serde_json::from_slice::<SessionCard>(&bytes)
+         .is_ok_and(|card| card.pid == process::id() && card.port == port),
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+      Err(e) => {
+         tracing::warn!("Could not read {}: {e}", path.display());
+         return;
+      }
+   };
+
+   if !ours {
+      return;
+   }
 
    if let Err(e) = std::fs::remove_file(&path)
       && e.kind() != std::io::ErrorKind::NotFound

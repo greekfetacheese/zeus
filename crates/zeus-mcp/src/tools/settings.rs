@@ -277,8 +277,15 @@ fn set(call: &Call, arguments: Value) -> ToolFuture<'_> {
       )
       .await?;
 
-      // The application-menu entry is installed before the flag that records it, so a host that cannot
-      // install refuses the write rather than leaving the file saying "on" with no entry beside it.
+      // A patch this screen would refuse must not reach the menu, so it is checked before the installer
+      // touches the host.
+      if screen.name == "general" {
+         settings::check_general(&patch).map_err(settings_error)?;
+      }
+
+      // The entry is installed after the patch is validated and before the flag that records it, so a
+      // refused patch never reaches the menu, and a host that cannot install refuses the write rather
+      // than leaving the file saying "on" with no entry beside it.
       if screen.name == "general"
          && let Some(on) = patch.get("desktop_integration").and_then(Value::as_bool)
       {

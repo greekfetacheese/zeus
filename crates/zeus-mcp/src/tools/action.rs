@@ -36,13 +36,24 @@ struct Entry {
    outcome: watch::Receiver<Option<Outcome>>,
 }
 
-static ACTIONS: LazyLock<Mutex<HashMap<(String, String), Entry>>> = LazyLock::new(Default::default);
+/// The actions this server has run, keyed by the credential, the tool and the id.
+///
+/// The tool is part of the key because an id belongs to the action it names: a harness that numbers its
+/// own actions per tool uses "1" for a send and "1" for a swap, and a key of (credential, id) alone would
+/// refuse the second as a reused id. The fingerprint still decides whether a repeat is a retry.
+static ACTIONS: LazyLock<Mutex<HashMap<(String, String, String), Entry>>> =
+   LazyLock::new(Default::default);
 
 /// Run one action, once, and answer what it came to.
 ///
-/// `body` is built by the caller with everything it needs moved into it: it outlives the request that
-/// started it.
-pub async fn run<F>(call: &Call, arguments: &Value, body: F) -> Result<ToolOutput, ToolError>
+/// `tool` is the name the call reached the table under, and it is half the key: see [`ACTIONS`]. `body`
+/// is built by the caller with everything it needs moved into it: it outlives the request that started it.
+pub async fn run<F>(
+   call: &Call,
+   tool: &str,
+   arguments: &Value,
+   body: F,
+) -> Result<ToolOutput, ToolError>
 where
    F: Future<Output = Outcome> + Send + 'static,
 {
@@ -54,7 +65,11 @@ where
       return Ok(output.stamped(json!({"id": null, "replayed": false, "idempotent": false})));
    };
 
-   let key = (call.profile.id.to_string(), id.to_owned());
+   let key = (
+      call.profile.id.to_string(),
+      tool.to_owned(),
+      id.to_owned(),
+   );
    let fingerprint = fingerprint(arguments);
 
    let replay = {

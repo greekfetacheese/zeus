@@ -146,7 +146,7 @@ fn shield(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       let held = call.clone();
 
-      action::run(call, &arguments, async move {
+      action::run(call, "railgun_shield", &arguments, async move {
          Ok(super::tx::perform(&held, "railgun_shield", capability, wanted).await?)
       })
       .await
@@ -203,7 +203,7 @@ fn unshield(call: &Call, arguments: Value) -> ToolFuture<'_> {
       let mut output = ToolOutput::new(Value::Null);
       let held = call.clone();
 
-      let answer = action::run(call, &arguments, async move {
+      let answer = action::run(call, "railgun_unshield", &arguments, async move {
          Ok(super::tx::perform(&held, "railgun_unshield", capability, wanted).await?)
       })
       .await?;
@@ -249,7 +249,7 @@ fn merge_notes(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       let held = call.clone();
 
-      action::run(call, &arguments, async move {
+      action::run(call, "railgun_merge_notes", &arguments, async move {
          Ok(super::tx::perform(&held, "railgun_merge_notes", capability, wanted).await?)
       })
       .await

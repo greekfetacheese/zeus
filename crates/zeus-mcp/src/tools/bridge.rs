@@ -49,7 +49,7 @@ fn bridge(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       let held = call.clone();
 
-      action::run(call, &arguments, async move {
+      action::run(call, "tx_bridge", &arguments, async move {
          Ok(super::tx::perform(&held, "tx_bridge", capability, wanted).await?)
       })
       .await

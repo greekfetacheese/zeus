@@ -79,7 +79,7 @@ fn revoke(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       let held = call.clone();
 
-      action::run(call, &arguments, async move {
+      action::run(call, "approvals_revoke", &arguments, async move {
          Ok(perform(&held, "approvals_revoke", capability, wanted).await?)
       })
       .await
