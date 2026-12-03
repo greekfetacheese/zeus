@@ -274,6 +274,50 @@ fn a_contact_is_added_renamed_and_removed() {
 }
 
 #[test]
+fn a_patch_whose_later_entry_fails_writes_nothing() {
+   let ctx = context();
+   let alice = "0xabcdef0123456789abcdef0123456789abcdef01";
+
+   let patch = contacts::check(&json!({
+      "add": [
+         {"name": "Alice", "address": alice},
+         {"name": "Bob", "address": "not-an-address"},
+      ]
+   }))
+   .expect("a patch");
+
+   let error = contacts::apply(&ctx, patch).expect_err("the second entry is not an address");
+
+   assert!(
+      error.to_string().contains("not an address"),
+      "{error}"
+   );
+   assert!(
+      ctx.contacts().is_empty(),
+      "the first entry was written before the second was refused"
+   );
+}
+
+#[test]
+fn a_contact_with_an_unparseable_zk_address_is_refused() {
+   let ctx = context();
+   let alice = "0xabcdef0123456789abcdef0123456789abcdef01";
+
+   let patch = contacts::check(&json!({
+      "add": [{"name": "Alice", "address": alice, "zk_address": "0zk-not-a-railgun-address"}]
+   }))
+   .expect("a patch");
+
+   let error = contacts::apply(&ctx, patch).expect_err("the zk address is not parseable");
+
+   assert!(
+      error.to_string().contains("Railgun address"),
+      "{error}"
+   );
+   assert!(ctx.contacts().is_empty());
+}
+
+#[test]
 fn a_second_contact_at_the_same_address_is_refused() {
    let ctx = context();
    let lower = "0xabcdef0123456789abcdef0123456789abcdef01";

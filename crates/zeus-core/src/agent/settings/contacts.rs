@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::str::FromStr;
 use zeus_eth::alloy_primitives::Address;
+use zeus_railgun::RailgunAddress;
 
 /// One patch of the contacts screen.
 #[derive(Debug, Deserialize)]
@@ -121,17 +122,23 @@ pub(super) fn check(value: &Value) -> Result<Patch, SettingsError> {
 }
 
 pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsError> {
+   // A contact entry is applied and persisted one at a time, so a later entry that fails used to leave
+   // the earlier ones live in the address book with no audit row. Walk the whole patch first.
+   validate(&ctx.contacts(), &patch)?;
+
    let mut changed: Vec<&'static str> = Vec::new();
 
    for entry in patch.add.unwrap_or_default() {
       let address = address(&entry.address)?;
       let name = name(&entry.name)?;
-      ensure_new(ctx, address, &name)?;
+      let zk = zk_address(entry.zk_address.as_deref())?;
+
+      ensure_new(&ctx.contacts(), address, &name)?;
 
       let contact = Contact::new(
          name,
          format!("{address:#x}"),
-         entry.zk_address.unwrap_or_default(),
+         zk.unwrap_or_default(),
       );
 
       ctx.add_contact(contact)
@@ -140,7 +147,7 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
    }
 
    for entry in patch.rename.unwrap_or_default() {
-      let stored = stored(ctx, &entry.address)?;
+      let stored = stored(&ctx.contacts(), &entry.address)?;
       let name = name(&entry.name)?;
 
       // Renaming a contact to the name it already has is not a change.
@@ -155,7 +162,7 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
 
       // A label that differs from another contact's only in case would resolve to the wrong recipient,
       // and the store's exact comparison would let it through.
-      if let Some(existing) = taken(ctx, &name, Some(stored.as_str())) {
+      if let Some(existing) = taken(&ctx.contacts(), &name, Some(stored.as_str())) {
          return Err(SettingsError::invalid(format!(
             "a contact named {existing} already exists"
          )));
@@ -167,12 +174,65 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
    }
 
    for text in patch.remove.unwrap_or_default() {
-      let stored = stored(ctx, &text)?;
+      let stored = stored(&ctx.contacts(), &text)?;
       ctx.remove_contact(&stored);
       note(&mut changed, "remove");
    }
 
    Ok(Applied { changed })
+}
+
+/// Refuse a patch whose later entry would fail before the earlier ones are written.
+///
+/// The store applies one entry at a time and each contact write persists the address book, so a patch
+/// that failed on its second entry used to leave the first one live and saved. This walks the same
+/// three lists in the same order against a copy of the book, so every deterministic refusal happens
+/// before the first mutation.
+fn validate(contacts: &[Contact], patch: &Patch) -> Result<(), SettingsError> {
+   let mut rows = contacts.to_vec();
+
+   for entry in patch.add.as_deref().unwrap_or(&[]) {
+      let address = address(&entry.address)?;
+      let name = name(&entry.name)?;
+      let zk = zk_address(entry.zk_address.as_deref())?;
+
+      ensure_new(&rows, address, &name)?;
+
+      rows.push(Contact::new(
+         name,
+         format!("{address:#x}"),
+         zk.unwrap_or_default(),
+      ));
+   }
+
+   for entry in patch.rename.as_deref().unwrap_or(&[]) {
+      let stored = stored(&rows, &entry.address)?;
+      let name = name(&entry.name)?;
+
+      let already =
+         rows.iter().any(|contact| contact.evm_address == stored && contact.name == name);
+
+      if already {
+         continue;
+      }
+
+      if let Some(existing) = taken(&rows, &name, Some(stored.as_str())) {
+         return Err(SettingsError::invalid(format!(
+            "a contact named {existing} already exists"
+         )));
+      }
+
+      if let Some(row) = rows.iter_mut().find(|contact| contact.evm_address == stored) {
+         row.name = name;
+      }
+   }
+
+   for text in patch.remove.as_deref().unwrap_or(&[]) {
+      let stored = stored(&rows, text)?;
+      rows.retain(|contact| contact.evm_address != stored);
+   }
+
+   Ok(())
 }
 
 fn address(text: &str) -> Result<Address, SettingsError> {
@@ -189,14 +249,32 @@ fn name(text: &str) -> Result<String, SettingsError> {
    Ok(trimmed.to_owned())
 }
 
+/// A zk address the Railgun client can parse, or nothing when the entry has none.
+///
+/// The GUI's own add form checks this before it calls the store; the agent path has no form, so the
+/// check lives here where both paths reach it.
+fn zk_address(text: Option<&str>) -> Result<Option<String>, SettingsError> {
+   let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else {
+      return Ok(None);
+   };
+
+   RailgunAddress::from_zk_address(text).map_err(|error| {
+      SettingsError::invalid(format!(
+         "zk_address is not a Railgun address: {error}"
+      ))
+   })?;
+
+   Ok(Some(text.to_owned()))
+}
+
 /// The spelling a stored contact is filed under, found by parsing both sides.
-fn stored(ctx: &ZeusCtx, text: &str) -> Result<String, SettingsError> {
+fn stored(contacts: &[Contact], text: &str) -> Result<String, SettingsError> {
    let wanted = address(text)?;
 
-   ctx.contacts()
-      .into_iter()
+   contacts
+      .iter()
       .find(|contact| Address::from_str(&contact.evm_address).is_ok_and(|stored| stored == wanted))
-      .map(|contact| contact.evm_address)
+      .map(|contact| contact.evm_address.clone())
       .ok_or_else(|| SettingsError::invalid(format!("no contact with address {text}")))
 }
 
@@ -205,14 +283,14 @@ fn stored(ctx: &ZeusCtx, text: &str) -> Result<String, SettingsError> {
 /// The store compares addresses as text, and a contact can be stored with any spelling, so the check
 /// here parses both sides: a second row for the same address would otherwise slip past it. The name
 /// goes through `taken`, which folds the case the store would keep apart.
-fn ensure_new(ctx: &ZeusCtx, address: Address, name: &str) -> Result<(), SettingsError> {
-   if let Some(existing) = taken(ctx, name, None) {
+fn ensure_new(contacts: &[Contact], address: Address, name: &str) -> Result<(), SettingsError> {
+   if let Some(existing) = taken(contacts, name, None) {
       return Err(SettingsError::invalid(format!(
          "a contact named {existing} already exists"
       )));
    }
 
-   for contact in ctx.contacts() {
+   for contact in contacts {
       if Address::from_str(&contact.evm_address).is_ok_and(|stored| stored == address) {
          return Err(SettingsError::invalid(format!(
             "a contact at {address:#x} already exists"
@@ -227,14 +305,14 @@ fn ensure_new(ctx: &ZeusCtx, address: Address, name: &str) -> Result<(), Setting
 ///
 /// `filed` is the address a rename is already filed under, whose own label is not a clash. The store
 /// compares names as text, so this is the gate that keeps `Alice` from gaining an `alice`.
-fn taken(ctx: &ZeusCtx, name: &str, filed: Option<&str>) -> Option<String> {
-   ctx.contacts()
-      .into_iter()
+fn taken(contacts: &[Contact], name: &str, filed: Option<&str>) -> Option<String> {
+   contacts
+      .iter()
       .find(|contact| {
          contact.name.trim().eq_ignore_ascii_case(name)
             && filed != Some(contact.evm_address.as_str())
       })
-      .map(|contact| contact.name)
+      .map(|contact| contact.name.clone())
 }
 
 /// Name a field once, however many entries of it the patch carried.
