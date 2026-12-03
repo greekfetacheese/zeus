@@ -298,6 +298,11 @@ pub async fn run(spec: &ToolSpec, call: &Call, arguments: Value) -> Result<ToolO
       // A wallet-scoped capability is decided against the wallet the call names. Its verb is what decides
       // *which* question: the money tools are writes, and describing one as a read here would decide the
       // wrong one — the asset envelope the handler's own precheck applies is the second half.
+      //
+      // The verb decides the global pair the same way. Every `settings.*.write` and both wallet-derivation
+      // capabilities are scope-global writes, so leaving them to a catch-all described the largest write
+      // class in the table as a read: the envelope did not care, but the question did, and a gate that
+      // names its request wrongly is a gate the next reader cannot trust.
       let writes = entry.is_some_and(|entry| entry.verb() == CapabilityVerb::Write);
 
       let intent = match (scoped, writes) {
@@ -309,7 +314,8 @@ pub async fn run(spec: &ToolSpec, call: &Call, arguments: Value) -> Result<ToolO
             capability: name,
             wallet: wallet_argument(&arguments)?,
          },
-         _ => Intent::GlobalRead { capability: name },
+         (false, true) => Intent::GlobalWrite { capability: name },
+         (false, false) => Intent::GlobalRead { capability: name },
       };
 
       guard(call, spec.name, &intent)?;
@@ -416,7 +422,8 @@ pub fn read_error(error: ReadError) -> ToolError {
 /// The refusal a settings patch becomes.
 ///
 /// A patch of the wrong shape is the model's to fix, so it is a validation error that names the field; a
-/// store that would not write is not, so it is internal.
+/// store that would not write is not, so it is internal; and a store that did not read is the owner's to
+/// replace, so it asks for a user action.
 pub fn settings_error(error: SettingsError) -> ToolError {
    match &error {
       SettingsError::Invalid { .. }
@@ -427,7 +434,7 @@ pub fn settings_error(error: SettingsError) -> ToolError {
       }
       SettingsError::Busy => ToolError::new(ErrorCode::Busy, error.to_string()),
       SettingsError::Rejected => ToolError::new(ErrorCode::UserRejected, error.to_string()),
-      SettingsError::NoUi | SettingsError::TimedOut => {
+      SettingsError::NoUi | SettingsError::TimedOut | SettingsError::Unread { .. } => {
          ToolError::new(ErrorCode::UserActionRequired, error.to_string())
       }
       SettingsError::Refused { .. } => ToolError::internal(error.to_string()),
@@ -619,6 +626,7 @@ pub fn refusal(intent: &Intent, decision: Decision) -> Result<(), ToolError> {
 fn denial_error(denial: &Denial, capability: &str) -> ToolError {
    let code = match denial {
       Denial::VaultLocked => ErrorCode::VaultLocked,
+      Denial::Expired => ErrorCode::Expired,
       Denial::NotGranted { .. } | Denial::WalletNotGranted { .. } => ErrorCode::NotGranted,
       Denial::TokenNotAllowed { .. } => ErrorCode::TokenNotAllowed,
       Denial::NftNotAllowed { .. } => ErrorCode::NftNotAllowed,

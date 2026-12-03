@@ -22,6 +22,7 @@ use super::token;
 use crate::WalletStateKey;
 use crate::ZeusCtx;
 use crate::persisted::{ExportPolicy, PersistedFile, is_allowed_rel_parts};
+use crate::platform::TimeStamp;
 use crate::sim::balance_diff::{BalanceChange, NftBalanceChange, native_change};
 use crate::tx::{Amount, PriorityTier, TransactionAnalysis, TransactionRich, TxPromise};
 use std::collections::BTreeSet;
@@ -1275,6 +1276,108 @@ fn priced() -> ZeusCtx {
    ctx
 }
 
+#[test]
+fn an_expired_credential_is_refused_at_the_last_gate() {
+   let mut profile = sample_profile();
+
+   // The owner ended the credential an hour ago. Nothing about the grant changed: the same wallets, the
+   // same switches, the same allowlists — only the clock moved past what the profile allows.
+   profile.expires_at = Some(past_expiry());
+
+   let intent = Intent::WalletRead {
+      capability: "wallet.read.portfolio",
+      wallet: alice(),
+   };
+
+   assert_eq!(
+      precheck(&unlocked(), &profile, &intent),
+      Decision::Denied(Denial::Expired),
+      "an expired credential is refused before the grant is read"
+   );
+
+   let (analysis, promise) = swap_of(1_615.0, 1_615.0);
+   assert_eq!(
+      authorise(&priced(), &profile, &analysis, Some(&promise)),
+      Decision::Denied(Denial::Expired),
+      "and again where the signature would be, because that is where the wait in the window ends"
+   );
+
+   let denial = Denial::Expired;
+   assert_eq!(denial.code(), "EXPIRED");
+   assert!(
+      denial.to_string().contains("expired"),
+      "a listener hears what happened: {denial}"
+   );
+}
+
+#[test]
+fn a_credential_that_has_not_expired_is_allowed_at_the_last_gate() {
+   let profile = sample_profile();
+   assert!(profile.expires_at.is_none());
+
+   let (analysis, promise) = swap_of(1_615.0, 1_615.0);
+
+   // The other side of the boundary the predicate draws: an expiry equal to the clock has passed, one
+   // later than it has not.
+   let mut ahead = profile.clone();
+   ahead.expires_at = Some(future_expiry());
+
+   for (label, profile) in [("no expiry", &profile), ("an expiry ahead", &ahead)] {
+      assert_eq!(
+         precheck(&unlocked(), profile, &send_native(alice())),
+         Decision::Allowed { prompt: true },
+         "{label} is decided by the grant alone"
+      );
+
+      let mut autonomous = profile.clone();
+      autonomous.mode = ProfileMode::Authorized;
+      assert!(
+         matches!(
+            authorise(&priced(), &autonomous, &analysis, Some(&promise)),
+            Decision::Allowed { prompt: false }
+         ),
+         "{label} still trades: an expiry that has not passed refuses nothing"
+      );
+   }
+}
+
+#[test]
+fn a_confirm_each_profile_is_bound_by_the_ceilings_its_window_does_not_show() {
+   let profile = sample_profile();
+   assert_eq!(profile.mode, ProfileMode::ConfirmEach);
+
+   // $1 700 in, $1 614.815 out: 5.01% against a 5% ceiling, which is the same one basis point that
+   // refuses an autonomous profile. The window shows the simulation, not this ceiling, so no mode lifts it.
+   let (over, promise) = swap_of(1_614.815, 1_614.815);
+   let Decision::Denied(denial) = authorise(&priced(), &profile, &over, Some(&promise)) else {
+      panic!("a ceiling a mode could switch off would mean nothing in that mode")
+   };
+   assert_eq!(denial.code(), "PRICE_IMPACT");
+
+   // Under the ceiling it still asks: the review is not what decides whether the window opens.
+   let (at, promise) = swap_of(1_615.0, 1_615.0);
+   assert_eq!(
+      authorise(&priced(), &profile, &at, Some(&promise)),
+      Decision::Allowed { prompt: true },
+      "a clean trade in the cautious mode still goes to the human"
+   );
+}
+
+/// A unix second an hour behind the clock, so an expiry set to it has passed.
+fn past_expiry() -> u64 {
+   // The clock is read the same way the gate reads it, and a platform that cannot read one has no
+   // expiry to test.
+   TimeStamp::now_as_secs().expect("a clock").timestamp() - 3_600
+}
+
+/// A unix second a minute ahead of the clock, so an expiry set to it has not passed.
+///
+/// A minute rather than a second, because a test that took a second to reach the gate would otherwise
+/// expire the credential it just made.
+fn future_expiry() -> u64 {
+   TimeStamp::now_as_secs().expect("a clock").timestamp() + 60
+}
+
 /// A swap of one ETH into a stablecoin, quoted at `expected_out` and measured at `arrived`.
 fn swap_of(promise: f64, arrived: f64) -> (TransactionAnalysis, TxPromise) {
    let mut analysis = simulated(alice(), 1);
@@ -1297,10 +1400,12 @@ fn an_autonomous_swap_at_the_impact_ceiling_is_allowed_and_one_basis_point_over_
 
    // $1 700 in, $1 615 out: 5%, exactly the default ceiling, which is the last impact that passes.
    let (at, promise) = swap_of(1_615.0, 1_615.0);
-   assert_eq!(
-      authorise(&ctx, &profile, &at, Some(&promise)),
-      Decision::Allowed { prompt: true },
-      "a ConfirmEach profile has the human as its reviewer, so no ceiling applies to it"
+   assert!(
+      matches!(
+         authorise(&ctx, &profile, &at, Some(&promise)),
+         Decision::Allowed { prompt: true }
+      ),
+      "a ConfirmEach profile still asks, and at the ceiling there is nothing to refuse"
    );
 
    let mut autonomous = profile.clone();
@@ -1363,9 +1468,9 @@ fn an_autonomous_send_that_arrives_short_is_refused_and_the_ceiling_is_the_last_
    assert!(
       matches!(
          authorise(&ctx, &profile, &at, Some(&promise)),
-         Decision::Allowed { .. }
+         Decision::Allowed { prompt: true }
       ),
-      "a ConfirmEach profile keeps the decision"
+      "a ConfirmEach profile keeps the decision, and the ceiling at it still passes"
    );
 
    let mut autonomous = profile.clone();
@@ -1427,12 +1532,18 @@ fn an_output_no_one_can_price_is_refused_while_the_grant_asks_for_a_priced_trade
    assert_eq!(currencies.len(), 2, "both legs of the trade");
    assert!(denial.to_string().contains("USDC"));
 
+   // The cautious mode is refused on the same question: the window shows two legs it cannot price, and a
+   // grant that sets a dollar ceiling cannot honour one it cannot measure.
+   let Decision::Denied(denial) = authorise(&unlocked(), &profile, &analysis, Some(&promise))
+   else {
+      panic!("a mode cannot lift a ceiling the grant sets")
+   };
+   assert_eq!(denial.code(), "PRICE_UNAVAILABLE");
+
+   let sentence = denial.to_string();
    assert!(
-      matches!(
-         authorise(&unlocked(), &profile, &analysis, Some(&promise)),
-         Decision::Allowed { .. }
-      ),
-      "the human sees the same window and keeps the decision"
+      sentence.contains("ETH") && sentence.contains("USDC"),
+      "the refusal names both legs: {sentence}"
    );
 }
 

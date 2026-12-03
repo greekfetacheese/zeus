@@ -93,8 +93,8 @@ impl Applied {
 ///
 /// Each variant is a different kind of "no", because the sentence a model has to say out loud differs:
 /// a field the screen does not have is a typo, a runtime field belongs to a call, a closed field is a
-/// permission this feature never hands out, and a store that will not write is a state the user has to
-/// fix.
+/// permission this feature never hands out, a store that will not write is a state the user has to fix,
+/// and a store that could not be read is one only its owner can replace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsError {
    /// The patch is not the shape this screen takes, names a field it does not have, or sets a value
@@ -119,6 +119,9 @@ pub enum SettingsError {
    TimedOut,
    /// The store refused the write: the screen's own file could not be sealed or written.
    Refused { message: String },
+   /// The store is there and did not read: what is in force is its default, and only the owner can
+   /// replace it.
+   Unread { file: &'static str },
 }
 
 impl SettingsError {
@@ -154,6 +157,11 @@ impl fmt::Display for SettingsError {
             "the prompt was never answered, and an agent's call may not wait on a person indefinitely",
          ),
          Self::Refused { message } => write!(f, "the screen could not be saved: {message}"),
+         Self::Unread { file } => write!(
+            f,
+            "{file} could not be read, so what is in force is only the default, and the owner has to \
+             set it in Zeus before an agent may write it"
+         ),
       }
    }
 }
@@ -271,6 +279,15 @@ pub fn describe_parts(name: &str, capability: &str, schema: Value, closed: &[Clo
        "schema": schema,
        "closed": closed,
    })
+}
+
+/// Validate one `general`-screen patch without applying it.
+///
+/// The application menu lives outside Zeus's data folder, so a caller that installs it has to know the
+/// patch is one this screen would accept before anything on the host changes. This asks that question
+/// and drops the parsed patch, so the type stays this module's own.
+pub fn check_general(value: &Value) -> Result<(), SettingsError> {
+   general::check(value).map(drop)
 }
 
 /// Refuse a patch that names a field the screen never lets an agent write.

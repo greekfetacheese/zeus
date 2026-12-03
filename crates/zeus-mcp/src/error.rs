@@ -26,6 +26,8 @@ pub enum ErrorCode {
    SimulationRefused,
    /// Zeus is locked, or was never unlocked in this run.
    VaultLocked,
+   /// The credential is past the expiry the grant carries.
+   Expired,
    /// Another authorising prompt is already up.
    Busy,
    /// The user declined the prompt.
@@ -44,7 +46,7 @@ pub enum ErrorCode {
    InsufficientFunds,
    /// The chain, token or pair is not supported.
    Unsupported,
-   /// Too many calls; the answer says how long to wait.
+   /// Too many calls: a 120-call burst, then 120 calls a minute. The answer says how long to wait.
    RateLimited,
    /// A Zeus bug.
    Internal,
@@ -58,6 +60,7 @@ impl ErrorCode {
          Self::NftNotAllowed => "NFT_NOT_ALLOWED",
          Self::SimulationRefused => "SIMULATION_REFUSED",
          Self::VaultLocked => "VAULT_LOCKED",
+         Self::Expired => "EXPIRED",
          Self::Busy => "BUSY",
          Self::UserRejected => "USER_REJECTED",
          Self::UserActionRequired => "USER_ACTION_REQUIRED",
@@ -88,6 +91,9 @@ impl ErrorCode {
             "Do not retry the same amount. Wait for the price or the route to change, or ask the app              owner to widen the grant's ceiling."
          }
          Self::VaultLocked => "Ask the app owner to unlock Zeus; an agent cannot unlock it.",
+         Self::Expired => {
+            "Ask the app owner to rotate this credential in Zeus, then update the harness."
+         }
          Self::Busy => "Tell the user to finish what is open in Zeus, then try again.",
          Self::UserRejected => "The user said no. Stop, and do not ask again immediately.",
          Self::UserActionRequired => {
@@ -116,6 +122,7 @@ impl ErrorCode {
          Self::NftNotAllowed => "The NFT is not in this wallet's allowlist",
          Self::SimulationRefused => "The simulation did not match what the flow promised",
          Self::VaultLocked => "Zeus is locked",
+         Self::Expired => "The credential is past its expiry",
          Self::Busy => "Another prompt is already up in Zeus",
          Self::UserRejected => "The user declined",
          Self::UserActionRequired => "The user has to finish this in Zeus",
@@ -125,18 +132,19 @@ impl ErrorCode {
          Self::ContractRecipient => "The recipient is a contract, so the funds would be lost",
          Self::InsufficientFunds => "The wallet cannot pay this transaction",
          Self::Unsupported => "Zeus cannot act on this chain, token or pair",
-         Self::RateLimited => "Too many calls in a minute",
+         Self::RateLimited => "A 120-call burst, then 120 calls a minute",
          Self::Internal => "A Zeus bug",
       }
    }
 
    /// Every code, in the order a help screen reads them.
-   pub const ALL: [Self; 16] = [
+   pub const ALL: [Self; 17] = [
       Self::NotGranted,
       Self::TokenNotAllowed,
       Self::NftNotAllowed,
       Self::SimulationRefused,
       Self::VaultLocked,
+      Self::Expired,
       Self::Busy,
       Self::UserRejected,
       Self::UserActionRequired,

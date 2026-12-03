@@ -14,6 +14,7 @@ use super::profile::{
    AgentProfile, CapabilityVerb, NftScope, ProfileMode, TokenRef, TokenScope, WalletGrant,
    capability,
 };
+use crate::platform::TimeStamp;
 use crate::tx::review::review;
 use crate::tx::{TransactionAnalysis, TxPromise};
 use crate::{ZeusContext, ZeusCtx};
@@ -45,6 +46,9 @@ pub enum Decision {
 pub enum Denial {
    /// The vault is locked, or was never opened in this run.
    VaultLocked,
+   /// The credential is past the expiry the grant carries. Asked again at the last gate, so a credential
+   /// the owner expires while a transaction waits in the window cannot still sign.
+   Expired,
    /// The grant does not carry the capability.
    NotGranted {
       capability: String,
@@ -135,6 +139,7 @@ impl Denial {
    pub const fn code(&self) -> &'static str {
       match self {
          Self::VaultLocked => "VAULT_LOCKED",
+         Self::Expired => "EXPIRED",
          Self::NotGranted { .. } | Self::WalletNotGranted { .. } => "NOT_GRANTED",
          Self::TokenNotAllowed { .. } => "TOKEN_NOT_ALLOWED",
          Self::NftNotAllowed { .. } => "NFT_NOT_ALLOWED",
@@ -149,6 +154,7 @@ impl fmt::Display for Denial {
    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
       match self {
          Self::VaultLocked => f.write_str("Zeus is locked"),
+         Self::Expired => f.write_str("this credential has expired"),
          Self::NotGranted {
             capability,
             wallet: Some(wallet),
@@ -242,6 +248,10 @@ pub fn precheck(ctx: &ZeusCtx, profile: &AgentProfile, intent: &Intent) -> Decis
       return Decision::Denied(Denial::VaultLocked);
    }
 
+   if expired(profile, now_secs()) {
+      return Decision::Denied(Denial::Expired);
+   }
+
    let name = intent.capability();
    let Some(entry) = capability(name) else {
       // The catalog is the answer to "may this be granted at all", so a name it does not know — a typo
@@ -311,6 +321,11 @@ pub fn precheck(ctx: &ZeusCtx, profile: &AgentProfile, intent: &Intent) -> Decis
 /// The envelope belongs to the wallet rather than to the capability, which is why the analysis alone
 /// decides it — and why a swap routed through a token the caller never named is caught here.
 ///
+/// The clock is read here rather than threaded in by a caller. The precheck refuses a credential that
+/// has already expired, but a transaction can sit in the confirmation window for minutes after that ask,
+/// and the signature is where the wait ends — so the expiry is read again at this gate, and an expiry the
+/// owner moves during the wait is a withdrawal like any other.
+///
 /// The promise is the other half of the question. An envelope asks what may leave; a promise asks whether
 /// what comes back is what the caller was told to expect, which is the only way a transfer tax, a fee on
 /// transfer or a route that quietly keeps the difference is visible. A flow that states no promise — a dapp
@@ -324,6 +339,10 @@ pub fn authorise(
 ) -> Decision {
    if !vault_open(ctx) {
       return Decision::Denied(Denial::VaultLocked);
+   }
+
+   if expired(profile, now_secs()) {
+      return Decision::Denied(Denial::Expired);
    }
 
    let wallet = analysis.sender;
@@ -377,10 +396,12 @@ pub fn authorise(
    let prompt = profile.mode == ProfileMode::ConfirmEach;
 
    // The second reading of the same simulation, and the only one that can say a transaction is safe to
-   // send and still a bad bargain. Skipped entirely in `ConfirmEach`: there the human reads the same
-   // numbers in the window and keeps the decision, so a ceiling here would take it from them.
-   if !prompt
-      && let Some(promise) = promise
+   // send and still a bad bargain. It is asked in every mode, because the window a human answers shows the
+   // simulation and not the grant's ceilings: a person may click through, and a ceiling a mode could
+   // switch off would mean nothing in the mode most likely to need it. The caller here is always an agent
+   // — a human's own action carries no grant and never reaches this gate — so the transaction it decides
+   // is one the agent asked for, whichever mode the profile is in.
+   if let Some(promise) = promise
       && let Some(denial) = review_denial(ctx, profile, promise, analysis)
    {
       return Decision::Denied(denial);
@@ -390,6 +411,9 @@ pub fn authorise(
 }
 
 /// Read the simulation against the promise, and refuse what the grant's ceilings do not allow.
+///
+/// Every mode asks it. The ceilings belong to the grant and not to the window, which shows the simulation
+/// and is answered by someone who may not read it, so a mode cannot lift them.
 ///
 /// Three questions in the order a person asks them. Is what arrives worth enough to be worth pricing at
 /// all — a grant that sets a dollar ceiling cannot honour one for an amount the app cannot price, so an
@@ -454,6 +478,25 @@ fn review_denial(
 /// question the policy asks rather than reading the two flags itself.
 pub fn vault_open(ctx: &ZeusCtx) -> bool {
    ctx.read(|open: &ZeusContext| open.vault_unlocked && !open.locked)
+}
+
+/// Whether the credential is past its expiry, at `now` in Unix seconds.
+///
+/// The same predicate the transport asks before it routes a request at all, written once here so the two
+/// gates cannot come to different answers: an expiry the owner moves is a withdrawal, and a withdrawal is
+/// the policy's to enforce rather than the transport's alone.
+fn expired(profile: &AgentProfile, now: u64) -> bool {
+   profile.expires_at.is_some_and(|expires| expires <= now)
+}
+
+/// The wall clock in Unix seconds, or the far end of it when the clock cannot be read.
+///
+/// A clock that cannot be read has not answered "is this credential still live", and the only honest
+/// reading of that is the closed one: `u64::MAX` is later than every expiry a grant can carry, so a
+/// profile that holds one is refused. A profile with no expiry is decided by the grant alone, which is
+/// what `None` means and the one case a broken clock cannot change.
+fn now_secs() -> u64 {
+   TimeStamp::now_as_secs().map_or(u64::MAX, |now| now.timestamp())
 }
 
 /// The wallet's grant, or nothing when the profile or that wallet is switched off.
