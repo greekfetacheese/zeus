@@ -34,7 +34,7 @@ pub const QUOTE: ToolSpec = ToolSpec {
 pub const SWAP: ToolSpec = ToolSpec {
    name: "tx_swap",
    title: "Swap on Uniswap",
-   description: "Swap one token for another through the Uniswap Universal Router, from a granted wallet. The token that leaves has to be in that wallet's allowlist, and the slippage may not exceed the grant's own cap. The route is priced again when the swap runs, so what quote_swap answered is advice rather than a promise. There is no dry run: the transaction is built from that route inside the flow.",
+   description: "Swap one token for another through the Uniswap Universal Router, from a granted wallet. The token that leaves has to be in that wallet's allowlist, and the slippage may not exceed the grant's own cap. The granted max price impact also bounds how far the calldata's minimum output may sit below the quote, so a slippage past it is refused. The route is priced again when the swap runs, so what quote_swap answered is advice rather than a promise. There is no dry run: the transaction is built from that route inside the flow.",
    schema: SWAP_SCHEMA,
    annotations: Annotations::DESTRUCTIVE,
    capability: Some("wallet.write.swap"),
@@ -58,7 +58,7 @@ const SWAP_SCHEMA: &str = r#"{"type": "object", "properties": {
    "token_out": {"type": "string", "description": "The token to buy."},
    "decimals": {"type": "integer", "description": "The input token's decimals, as wallet_get reports them."},
    "amount": {"type": "string", "description": "How much to sell, in whole units, as a decimal string such as 1.25. Never a JSON number."},
-   "slippage_bps": {"type": "integer", "description": "How far the output may fall below the quote, in basis points: 50 is 0.5%. The grant caps this."},
+   "slippage_bps": {"type": "integer", "description": "How far the output may fall below the quote, in basis points: 50 is 0.5%. The grant caps this, and its max price impact bounds the floor the swap will accept."},
    "deadline": {"type": "integer", "description": "How long the swap stays valid, in minutes: 1 to 60, 5 by default."},
    "dry_run": {"type": "boolean", "description": "Accepted only to answer why it cannot preview: the route is built inside the flow, so nothing is signed and the answer says so."},
    "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."},
