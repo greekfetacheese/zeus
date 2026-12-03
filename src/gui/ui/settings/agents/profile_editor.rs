@@ -531,9 +531,9 @@ impl ProfileEditor {
                   if self.capabilities(
                      profile,
                      address,
-                     // Critical sits here rather than in a section of its own: the one wallet
-                     // capability at that tier is a money move (a shield into someone else's private
-                     // note), and the two-press warning is the switch's own chip.
+                     // Critical sits here rather than in a section of its own: a wallet capability
+                     // at that tier moves value and is hard to undo, which is what this section
+                     // holds, and the two-press warning is the switch's own chip.
                      &[RiskTier::Money, RiskTier::Critical],
                      "Out of this wallet",
                      MOVE_TIP,

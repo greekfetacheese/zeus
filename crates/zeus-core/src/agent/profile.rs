@@ -470,8 +470,9 @@ pub const CAPABILITIES: &[Capability] = &[
    wallet("wallet.write.bridge", RiskTier::Money),
    wallet("wallet.write.shield", RiskTier::Money),
    // A note someone else owns is a different promise from moving your own funds private, so it is its
-   // own switch — and one the owner presses twice, because it sends value out of their control.
-   wallet("wallet.write.shield_to", RiskTier::Critical),
+   // own switch. It is graded with the other money moves rather than above them, so it is granted with
+   // one press like them; the chip beside it still says whose control the value leaves.
+   wallet("wallet.write.shield_to", RiskTier::Money),
    wallet("wallet.write.unshield", RiskTier::Money),
    wallet("wallet.write.notes_merge", RiskTier::Low),
    // A delegation change is a *removal*: the pipeline only accepts the zero address, so the wallet

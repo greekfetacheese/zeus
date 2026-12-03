@@ -392,6 +392,12 @@ fn the_capability_catalog_has_unique_names_and_the_documented_axes() {
       capability("wallet.write.delegate").map(|cap| cap.tier),
       Some(RiskTier::Low)
    );
+   // A shield into a note somebody else owns leaves the wallet, so it is graded with the money moves
+   // that are granted with one press; the chip beside it still says whose control the value leaves.
+   assert_eq!(
+      capability("wallet.write.shield_to").map(|cap| cap.tier),
+      Some(RiskTier::Money)
+   );
    // Revoking an approval takes a permission away; the allowance belongs to someone else, so the
    // wallet's own balance does not move and the call is not a value transfer.
    assert_eq!(
