@@ -1237,12 +1237,12 @@ fn the_wallet_dialog_fits_and_scrolls() {
       .filter_map(|(_, node)| node.label())
       .collect();
 
-   // The wallet's fifteen capabilities, its two master switches — allow the wallet, and grant it
+   // The wallet's sixteen capabilities, its two master switches — allow the wallet, and grant it
    // everything — and the two the page behind the dialog draws: the agent's own switch and the
    // window's public-mode one.
    assert_eq!(
       switches.len(),
-      19,
+      20,
       "the wallet's switches are all in the tree: {switches:?}"
    );
    assert!(

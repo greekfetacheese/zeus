@@ -497,7 +497,7 @@ impl ProfileEditor {
             if self.capabilities(
                profile,
                address,
-               RiskTier::Read,
+               &[RiskTier::Read],
                "Read permissions",
                WALLET_READ_TIP,
                theme,
@@ -509,7 +509,7 @@ impl ProfileEditor {
             if self.capabilities(
                profile,
                address,
-               RiskTier::Low,
+               &[RiskTier::Low],
                "Write permissions",
                WALLET_WRITE_TIP,
                theme,
@@ -531,7 +531,10 @@ impl ProfileEditor {
                   if self.capabilities(
                      profile,
                      address,
-                     RiskTier::Money,
+                     // Critical sits here rather than in a section of its own: the one wallet
+                     // capability at that tier is a money move (a shield into someone else's private
+                     // note), and the two-press warning is the switch's own chip.
+                     &[RiskTier::Money, RiskTier::Critical],
                      "Out of this wallet",
                      MOVE_TIP,
                      theme,
@@ -552,7 +555,7 @@ impl ProfileEditor {
       changed
    }
 
-   /// Every switch of one tier on one wallet, two to a line.
+   /// Every switch of these tiers on one wallet, two to a line.
    ///
    /// They were one per line while each carried its sentence under it, and a row of two would have had
    /// to fit two paragraphs. The sentence moved to the chip beside the switch, so what is left is a box
@@ -562,7 +565,7 @@ impl ProfileEditor {
       &mut self,
       profile: &mut AgentProfile,
       address: Address,
-      tier: RiskTier,
+      tiers: &[RiskTier],
       heading: &'static str,
       section_tip: &'static str,
       theme: &Theme,
@@ -570,7 +573,7 @@ impl ProfileEditor {
    ) -> bool {
       let caps: Vec<&Capability> = CAPABILITIES
          .iter()
-         .filter(|entry| entry.scope == CapabilityScope::Wallet && entry.tier == tier)
+         .filter(|entry| entry.scope == CapabilityScope::Wallet && tiers.contains(&entry.tier))
          .collect();
 
       if caps.is_empty() {
