@@ -1039,7 +1039,11 @@ pub fn transaction_row(ctx: &ZeusContext, transaction: &TransactionRich) -> Valu
        "success": transaction.success,
        "summary": transaction.summary_name(),
        "event": transaction.main_event.name(),
-       "to": address_row(ctx, transaction.chain, transaction.interact_to()),
+       // The contract the transaction called: the token itself for an ERC-20 transfer, the router for a
+       // swap. It is not the recipient — the event's own two sides are in `parties` beside it, because a
+       // row that named only the token made "where did it go?" a question no field answered.
+       "interact_to": address_row(ctx, transaction.chain, transaction.interact_to()),
+       "parties": parties(ctx, transaction),
        "contract_interact": transaction.contract_interact,
        "value": amount(
            &transaction.value_sent,
@@ -1055,6 +1059,48 @@ pub fn transaction_row(ctx: &ZeusContext, transaction: &TransactionRich) -> Valu
        ),
        "authorised_by": transaction.authorised_by.as_ref().map(ToString::to_string),
    })
+}
+
+/// The parties the main event names, when it names any, and the NFT a transfer moved.
+///
+/// The interaction target is a contract; the recipient is what a person asks about. Both belong in the
+/// row, and the one the decoded event knows is projected here so an agent reading history never has to
+/// guess which address the value went to.
+fn parties(ctx: &ZeusContext, transaction: &TransactionRich) -> Value {
+   let chain = transaction.chain;
+
+   match &transaction.main_event {
+      DecodedEvent::Transfer(params) => json!({
+          "from": address_row(ctx, chain, params.sender),
+          "to": address_row(ctx, chain, params.recipient),
+      }),
+      DecodedEvent::NftTransfer(params) => json!({
+          "from": address_row(ctx, chain, params.from),
+          "to": address_row(ctx, chain, params.to),
+          "collection": hex(params.collection),
+          "token_id": params.token_id.map(|id| id.to_string()),
+          "standard": standard_name(params.standard),
+      }),
+      DecodedEvent::Bridge(params) => json!({
+          "from": address_row(ctx, chain, params.depositor),
+          "to": address_row(ctx, chain, params.recipient),
+          "to_chain": params.destination_chain,
+      }),
+      // The public side of an unshield is the one address that receives: the event names no sender, and
+      // the account that submitted the userOp is not always the wallet whose notes moved.
+      DecodedEvent::Unshield(params) => json!({
+          "to": address_row(ctx, chain, params.recipient),
+      }),
+      // A private recipient is a 0zk address, not an EVM one: it is carried whole because a shortened one
+      // cannot be checked against anything.
+      DecodedEvent::Shield(params) => json!({
+          "to_zk": params.recipient.clone(),
+      }),
+      DecodedEvent::PrivateTransfer(params) => json!({
+          "to_zk": params.recipient.clone(),
+      }),
+      _ => Value::Null,
+   }
 }
 
 /// The currency an event moved, when the event names one. A transaction whose main event is unknown keeps
@@ -1183,6 +1229,7 @@ fn hex_hash(hash: impl std::fmt::LowerHex) -> String {
 mod tests {
    use super::*;
    use crate::agent::profile::{ScreenGrant, WalletGrant};
+   use crate::tx::events::TransferParams;
    use crate::{TimeStamp, TransactionRich, ZeusCtx};
    use zeus_eth::alloy_primitives::U256;
    use zeus_eth::currency::ERC20Token;
@@ -1396,6 +1443,50 @@ mod tests {
       assert!(
          rows[0]["value"]["raw"].is_string(),
          "an amount is never a JSON number: a u256 does not survive a double"
+      );
+   }
+
+   /// The row answers where the value went: `interact_to` is the token contract for an ERC-20 transfer,
+   /// so the event's own from/to is the only field that names the recipient.
+   #[test]
+   fn a_history_row_names_the_transfer_s_parties_not_only_the_contract() {
+      let ctx = context();
+      let wallet = alice();
+      let recipient = bob();
+      let token = usdc();
+
+      let mut transaction = TransactionRich {
+         chain: 1,
+         hash: TxHash::repeat_byte(1),
+         main_event: DecodedEvent::Transfer(TransferParams {
+            currency: Currency::from(token.clone()),
+            amount: NumericValue::format_wei(U256::from(1_500_000u64), 6),
+            sender: wallet,
+            recipient,
+            ..Default::default()
+         }),
+         ..Default::default()
+      };
+
+      // The ERC-20 transfer goes to the token contract, not to the recipient: that is the mismatch the
+      // row has to survive.
+      transaction.analysis.interact_to = token.address;
+
+      let row = ctx.read(|ctx| transaction_row(ctx, &transaction));
+
+      assert_eq!(
+         row["interact_to"]["address"],
+         format!("{:#x}", token.address),
+         "the contract the transaction called is its own field"
+      );
+      assert_eq!(
+         row["parties"]["from"]["address"],
+         format!("{:#x}", wallet)
+      );
+      assert_eq!(
+         row["parties"]["to"]["address"],
+         format!("{:#x}", recipient),
+         "the recipient is the event's, not the token contract the call went to"
       );
    }
 
