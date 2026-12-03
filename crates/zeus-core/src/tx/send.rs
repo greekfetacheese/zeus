@@ -1,4 +1,4 @@
-use crate::agent::{AgentAuthority, AgentDenial, AgentEnv, Decision, authorise};
+use crate::agent::{AgentAuthority, AgentDenial, AgentEnv, Decision, Denial, authorise};
 use crate::context::{self, get_base_fee};
 use crate::platform::TimeStamp;
 use crate::sim::eip7702_implementation;
@@ -265,6 +265,10 @@ pub struct SendTxOptions {
    /// answers states the user's own choice — and `None` keeps the ceiling and tip that path used before a
    /// caller could name one.
    pub priority: Option<PriorityTier>,
+   /// The switch a granted call was admitted under, when its flow carries one. The entry decided that
+   /// call, and the profile is read again here, so a switch turned off while the flow was building its
+   /// transaction is a withdrawal like any other. `None` is every flow that does not carry one.
+   pub capability: Option<&'static str>,
    /// What this transaction promised to do, when the flow knows it.
    ///
    /// The analysis can say what moved; only the flow knows what was *asked* for — the quote a swap was
@@ -625,6 +629,21 @@ pub async fn confirm_tx(
       let profile = ctx.agent_profiles().profile(authority.profile()).ok_or_else(|| {
          anyhow!("The agent profile that asked for this transaction is no longer present")
       })?;
+
+      // The switch the call entered under, read again with the profile: a shield into a note somebody
+      // else owns needs `wallet.write.shield_to`, and unticking it while the flow was building the
+      // transaction has to be a withdrawal rather than a grant that travelled with the request.
+      if let Some(capability) = opts.capability
+         && !profile.allows(analysis.sender, capability)
+      {
+         return Err(
+            AgentDenial(Denial::NotGranted {
+               capability: capability.to_owned(),
+               wallet: Some(analysis.sender),
+            })
+            .into(),
+         );
+      }
 
       match authorise(&ctx, &profile, analysis, opts.promise.as_ref()) {
          Decision::Allowed { prompt: false } => {

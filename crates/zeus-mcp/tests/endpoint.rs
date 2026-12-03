@@ -860,6 +860,93 @@ async fn the_grant_decides_which_tools_exist_and_which_calls_run() {
    assert_eq!(entry.denial.as_deref(), Some("NOT_GRANTED"));
 }
 
+/// A shield's two destinations are two switches, and neither one opens the other.
+#[tokio::test]
+async fn shielding_into_another_zk_address_is_its_own_switch() {
+   let fixture = Fixture::with(&["wallet.write.shield"], &[]);
+   let auth = format!("Bearer {}", fixture.token);
+
+   let list = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[("Authorization", &auth)],
+      &call(1, "tools/list", json!({})),
+      None,
+   )
+   .await;
+   let names = tool_names(&list);
+
+   assert!(
+      names.contains(&"railgun_shield".to_owned()),
+      "{names:?}"
+   );
+   assert!(
+      !names.contains(&"railgun_shield_to".to_owned()),
+      "the switch for another owner's note is not implied: {names:?}"
+   );
+
+   // The narrow tool takes no recipient at all: the wallet answers it. This fixture's wallet has no zk
+   // address, so the refusal says that — the call never fell back to an address the caller chose.
+   let own = call_tool(
+      &fixture,
+      "railgun_shield",
+      json!({"wallet": WALLET, "chain": 1, "token": WALLET, "amount": "1", "decimals": 18}),
+   )
+   .await;
+
+   assert_eq!(
+      own.body.pointer("/result/isError").and_then(Value::as_bool),
+      Some(true)
+   );
+
+   let message = own
+      .body
+      .pointer("/result/structuredContent/error/message")
+      .and_then(Value::as_str)
+      .unwrap_or_default();
+
+   assert!(message.contains("zk address"), "{message}");
+
+   // The wide switch alone: the tool it covers appears, and the narrow one does not.
+   let mut profile = fixture.store().profile(&fixture.profile).expect("the profile");
+   let grant = profile.wallets.values_mut().next().expect("the fixture's one wallet");
+
+   grant.caps.clear();
+   grant.caps.insert("wallet.write.shield_to".to_owned());
+   fixture.store().insert(profile);
+
+   let list = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[("Authorization", &auth)],
+      &call(2, "tools/list", json!({})),
+      None,
+   )
+   .await;
+   let names = tool_names(&list);
+
+   assert!(
+      names.contains(&"railgun_shield_to".to_owned()),
+      "{names:?}"
+   );
+   assert!(
+      !names.contains(&"railgun_shield".to_owned()),
+      "{names:?}"
+   );
+
+   // And the narrow tool is refused under the wide switch rather than run.
+   let refused = call_tool(
+      &fixture,
+      "railgun_shield",
+      json!({"wallet": WALLET, "chain": 1}),
+   )
+   .await;
+
+   assert_eq!(error_code(&refused), Some("NOT_GRANTED"));
+}
+
 #[tokio::test]
 async fn an_unknown_tool_is_a_protocol_error_rather_than_a_tool_error() {
    let fixture = Fixture::start(true);

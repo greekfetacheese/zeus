@@ -1315,6 +1315,7 @@ fn switch_cell(
 fn grant_name(name: &str) -> String {
    match name {
       "wallet.write.delegate" => "Undelegate".to_owned(),
+      "wallet.write.shield_to" => "Shield elsewhere".to_owned(),
       _ => words(name),
    }
 }
@@ -1329,6 +1330,11 @@ fn capability_sentence(name: &str, tier: RiskTier) -> &'static str {
    if name == "wallet.write.delegate" {
       return "Removes this wallet's EIP-7702 delegation, handing the account back to its own key. \
               An agent can never delegate it to a contract; that is your own action in Zeus.";
+   }
+
+   if name == "wallet.write.shield_to" {
+      return "Shields this wallet's tokens into a private note somebody else owns. They leave your \
+              control, and only the activity trace names the address.";
    }
 
    match badge_sentence(name) {

@@ -187,6 +187,7 @@ pub const TOOLS: &[ToolSpec] = &[
    swap::QUOTE,
    railgun::MERGE_NOTES,
    railgun::SHIELD,
+   railgun::SHIELD_TO,
    railgun::STATUS,
    railgun::UNSHIELD,
    settings::DESCRIBE,

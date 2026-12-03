@@ -38,7 +38,10 @@ pub const STATUS: ToolSpec = ToolSpec {
 pub const SHIELD: ToolSpec = ToolSpec {
    name: "railgun_shield",
    title: "Shield into Railgun",
-   description: "Move an asset from a public balance into the private pool, as a zk address of the same wallet or another. The token that moves has to be in that wallet's allowlist. There is no dry run: the shield's transaction is proved and simulated inside the flow.",
+   description: "Move an asset from a public balance into this wallet's own private balance. The token \
+      that moves has to be in that wallet's allowlist. Use railgun_shield_to when the note is for a zk \
+      address that is not this wallet's. There is no dry run: the shield's transaction is proved and \
+      simulated inside the flow.",
    schema: r#"{"type": "object", "properties": {
       "wallet": {"type": "string", "description": "The wallet whose public balance pays."},
       "chain": {"type": "integer", "description": "The chain to shield on."},
@@ -48,13 +51,37 @@ pub const SHIELD: ToolSpec = ToolSpec {
       "standard": {"type": "string", "enum": ["erc721", "erc1155"], "description": "The collection's standard. ERC-1155 shielding is refused by the flow."},
       "decimals": {"type": "integer", "description": "The token's decimals, as wallet_get reports them. Only for a fungible asset."},
       "amount": {"type": "string", "description": "How much to shield, in whole units, as a decimal string such as 1.25. A fungible asset only."},
-      "recipient": {"type": "string", "description": "The zk address the private note goes to, as railgun_status shows it for this wallet."},
+      "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."},
+      "action_id": {"type": "string", "description": "A client-chosen id. Repeating a call with the same id and arguments replays the first answer instead of shielding twice."}
+   }, "required": ["wallet", "chain"], "additionalProperties": false}"#,
+   annotations: Annotations::DESTRUCTIVE,
+   capability: Some("wallet.write.shield"),
+   call: shield,
+};
+
+pub const SHIELD_TO: ToolSpec = ToolSpec {
+   name: "railgun_shield_to",
+   title: "Shield to another zk address",
+   description: "Move an asset from a public balance into a private note owned by a zk address that is \
+      not this wallet's — a private payment to somebody else. The token has to be in the wallet's \
+      allowlist, and the recipient is named in the activity trace. This is its own switch, separate from \
+      railgun_shield, because it hands value out of this wallet's own control. There is no dry run.",
+   schema: r#"{"type": "object", "properties": {
+      "wallet": {"type": "string", "description": "The wallet whose public balance pays."},
+      "chain": {"type": "integer", "description": "The chain to shield on."},
+      "token": {"type": "string", "description": "The ERC-20 to shield. Omit it for the chain's own coin."},
+      "collection": {"type": "string", "description": "Shield one NFT instead: the collection's contract."},
+      "token_id": {"type": "string", "description": "The NFT's id, as a whole number written as a string."},
+      "standard": {"type": "string", "enum": ["erc721", "erc1155"], "description": "The collection's standard. ERC-1155 shielding is refused by the flow."},
+      "decimals": {"type": "integer", "description": "The token's decimals, as wallet_get reports them. Only for a fungible asset."},
+      "amount": {"type": "string", "description": "How much to shield, in whole units, as a decimal string such as 1.25. A fungible asset only."},
+      "recipient": {"type": "string", "description": "The 0zk address whose private note receives it: a contact's zk address, or one the user supplied. Use railgun_shield when the note is this wallet's own."},
       "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."},
       "action_id": {"type": "string", "description": "A client-chosen id. Repeating a call with the same id and arguments replays the first answer instead of shielding twice."}
    }, "required": ["wallet", "chain", "recipient"], "additionalProperties": false}"#,
    annotations: Annotations::DESTRUCTIVE,
-   capability: Some("wallet.write.shield"),
-   call: shield,
+   capability: Some("wallet.write.shield_to"),
+   call: shield_to,
 };
 
 pub const UNSHIELD: ToolSpec = ToolSpec {
@@ -116,41 +143,88 @@ fn status(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
 fn shield(call: &Call, arguments: Value) -> ToolFuture<'_> {
    Box::pin(async move {
-      let (token, nft, decimals) = private_asset(&arguments)?;
-      let ledger = Ledger {
-         chain: required_chain(&arguments)?,
-         from: wallet_argument(&arguments)?,
-         token,
-         nft,
-         decimals,
+      let wallet = wallet_argument(&arguments)?;
+
+      // The note goes to this wallet's own private balance, so the address is read from the wallet rather
+      // than taken from the caller: this tool is not a way to name somebody else's account.
+      let Some(recipient) = own_zk_address(call, wallet)? else {
+         return Err(ToolError::validation(format!(
+            "{wallet:#x} has no zk address to shield into: railgun_status says whether it can derive one"
+         )));
       };
-      let wanted = ExecCall::Shield(ShieldRequest {
-         chain: ledger.chain,
-         from: ledger.from,
-         token: ledger.token,
-         amount: ledger.amount(&arguments)?,
-         decimals: ledger.decimals,
-         nft: ledger.nft,
-         recipient: zk_recipient(&arguments)?,
-         priority: priority_argument(&arguments)?,
-      });
-      let capability = wanted.capability();
 
-      if dry_run_argument(&arguments)? {
-         let value = exec::preview(call.ctx.clone(), &call.profile, &wanted)
-            .await
-            .map_err(|error| exec_error(error, capability))?;
-
-         return Ok(action::preview(value, &arguments));
-      }
-
-      let held = call.clone();
-
-      action::run(call, "railgun_shield", &arguments, async move {
-         Ok(super::tx::perform(&held, "railgun_shield", capability, wanted).await?)
-      })
+      shield_move(
+         call,
+         "railgun_shield",
+         "wallet.write.shield",
+         arguments,
+         wallet,
+         recipient,
+      )
       .await
    })
+}
+
+fn shield_to(call: &Call, arguments: Value) -> ToolFuture<'_> {
+   Box::pin(async move {
+      let wallet = wallet_argument(&arguments)?;
+      let recipient = zk_recipient(&arguments)?;
+
+      shield_move(
+         call,
+         "railgun_shield_to",
+         "wallet.write.shield_to",
+         arguments,
+         wallet,
+         recipient,
+      )
+      .await
+   })
+}
+
+/// Run one shield through the pipeline, under the switch its own tool names.
+async fn shield_move(
+   call: &Call,
+   tool: &'static str,
+   capability: &'static str,
+   arguments: Value,
+   wallet: Address,
+   recipient: String,
+) -> Result<ToolOutput, ToolError> {
+   let (token, nft, decimals) = private_asset(&arguments)?;
+   let ledger = Ledger {
+      chain: required_chain(&arguments)?,
+      from: wallet,
+      token,
+      nft,
+      decimals,
+   };
+   let wanted = ExecCall::Shield(ShieldRequest {
+      chain: ledger.chain,
+      from: ledger.from,
+      token: ledger.token,
+      amount: ledger.amount(&arguments)?,
+      decimals: ledger.decimals,
+      nft: ledger.nft,
+      recipient,
+      capability,
+      priority: priority_argument(&arguments)?,
+   });
+
+   if dry_run_argument(&arguments)? {
+      let value = exec::preview(call.ctx.clone(), &call.profile, &wanted)
+         .await
+         .map_err(|error| exec_error(error, capability))?;
+
+      return Ok(action::preview(value, &arguments));
+   }
+
+   let held = call.clone();
+
+   action::run(call, tool, &arguments, async move {
+      Ok(super::tx::perform(&held, tool, capability, wanted).await?)
+   })
+   .await
 }
 
 fn unshield(call: &Call, arguments: Value) -> ToolFuture<'_> {
@@ -256,14 +330,14 @@ fn merge_notes(call: &Call, arguments: Value) -> ToolFuture<'_> {
    })
 }
 
-/// The zk address a shield's note goes to.
+/// The zk address a shield-to's note is for.
 ///
-/// The schema requires it and the generic "recipient is required" would leave a model guessing what to
-/// put there: for a shield the recipient is the wallet's own zk address, which `railgun_status` answers.
+/// The schema requires it, and this reads and trims it. Whether it *is* a 0zk address is the flow's to say,
+/// because parsing one is Railgun's own code.
 fn zk_recipient(arguments: &Value) -> Result<String, ToolError> {
    let Some(text) = arguments.get("recipient").and_then(Value::as_str) else {
       return Err(ToolError::validation(
-         "recipient is required: the wallet's zk address, as railgun_status shows it",
+         "recipient is required: the 0zk address whose private note receives the shield",
       ));
    };
 
@@ -271,11 +345,19 @@ fn zk_recipient(arguments: &Value) -> Result<String, ToolError> {
 
    if text.is_empty() {
       return Err(ToolError::validation(
-         "recipient is empty: the wallet's zk address, as railgun_status shows it",
+         "recipient is empty: the 0zk address whose private note receives the shield",
       ));
    }
 
    Ok(text.to_owned())
+}
+
+/// The zk address a self-shield is addressed to, read from the wallet.
+fn own_zk_address(call: &Call, wallet: Address) -> Result<Option<String>, ToolError> {
+   call
+      .ctx
+      .read(|ctx| read::railgun_zk_address(ctx, &call.profile, wallet))
+      .map_err(read_error)
 }
 
 /// What moves, before the amount is read: an id when a collection was named, the token otherwise.

@@ -16,6 +16,9 @@ pub struct AgentEnv {
    /// The fee tier the request asked for. `None` is the user's own choice — the confirmation window asks
    /// them for it — and an agent's is the tier its call named.
    pub priority: Option<PriorityTier>,
+   /// The capability the call was admitted under. `None` is a flow no capability decided (the user's own
+   /// action, or a flow that carries none); `Some` is read again at the last gate, where the profile is.
+   pub capability: Option<&'static str>,
 }
 
 impl AgentEnv {
@@ -29,7 +32,15 @@ impl AgentEnv {
       Self {
          authority: Some(AgentAuthority { profile }),
          priority: None,
+         capability: None,
       }
+   }
+
+   /// The same environment, naming the switch the call was admitted under.
+   pub fn with_capability(mut self, capability: &'static str) -> Self {
+      self.capability = Some(capability);
+
+      self
    }
 
    /// The same environment, asking for a fee tier the flow is to use.

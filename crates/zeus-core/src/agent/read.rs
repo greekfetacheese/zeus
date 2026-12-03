@@ -387,6 +387,22 @@ pub fn railgun(
    }))
 }
 
+/// The zk address a shield from this wallet goes to when the note is its own, when the wallet has one.
+///
+/// The recipient of a self-shield is an attribute of the wallet rather than a choice the caller makes, so
+/// the edge answers it from here instead of asking a model to copy it out of `railgun_status`.
+pub fn railgun_zk_address(
+   ctx: &ZeusContext,
+   profile: &AgentProfile,
+   owner: Address,
+) -> Result<Option<String>, ReadError> {
+   wallet_grant(profile, owner)?;
+
+   let wallet = find_wallet(ctx, owner)?;
+
+   Ok(wallet.railgun_address.as_ref().map(ToString::to_string))
+}
+
 /// Whether one wallet is EIP-7702 delegated on one chain.
 ///
 /// The caller resolves the address first — the app's own check reads the account's code and caches the

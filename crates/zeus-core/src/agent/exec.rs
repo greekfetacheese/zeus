@@ -155,6 +155,10 @@ pub struct ShieldRequest {
    pub nft: Option<NftMovement>,
    /// Where the private note goes: the zk address the transfer is addressed to.
    pub recipient: String,
+   /// The switch this shield was admitted under: `wallet.write.shield` when the note is the wallet's own,
+   /// `wallet.write.shield_to` when it is someone else's. Carried rather than assumed, because both tools
+   /// reach this one flow and the last gate decides again from the profile.
+   pub capability: &'static str,
    pub priority: PriorityTier,
 }
 
@@ -307,7 +311,7 @@ impl ExecCall {
          Self::Delegate(_) => "wallet.write.delegate",
          Self::Swap(_) => "wallet.write.swap",
          Self::Bridge(_) => "wallet.write.bridge",
-         Self::Shield(_) => "wallet.write.shield",
+         Self::Shield(request) => request.capability,
          Self::Unshield(_) => "wallet.write.unshield",
          Self::MergeNotes(_) => "wallet.write.notes_merge",
       }
@@ -893,7 +897,9 @@ async fn run(
       ));
    }
 
-   let env = AgentEnv::agent(profile.id.clone()).with_priority(call.priority());
+   let env = AgentEnv::agent(profile.id.clone())
+      .with_priority(call.priority())
+      .with_capability(call.capability());
 
    match call {
       ExecCall::Send(request) => flows.send(env, request.clone()).await,
@@ -1011,11 +1017,19 @@ async fn screen_on(
 
 /// What a completed action answers with.
 fn answer(ctx: &ZeusCtx, profile: &AgentProfile, call: &ExecCall, done: &TransactionRich) -> Value {
-   json!({
+   let mut answer = json!({
        "tx": ctx.read(|ctx| read::transaction_row(ctx, done)),
        "simulation": simulation_row(call.chain(), &done.analysis),
        "policy": policy_row(call, profile),
-   })
+   });
+
+   // Where a private note went is the one thing the balance diff cannot say, so a shield names the address
+   // it was addressed to — in full, because a shortened one cannot be checked against anything.
+   if let ExecCall::Shield(request) = call {
+      answer["recipient"] = Value::String(request.recipient.clone());
+   }
+
+   answer
 }
 
 /// How the grant decided, in the words a client branches on.
@@ -1124,6 +1138,24 @@ fn review_row(review: &SimReview) -> Value {
    })
 }
 
+/// A zk address as one spoken sentence names it: the head that says what it is and the tail that tells two
+/// apart. The whole string is a long base58 blob no ear can hold, and it stays in the record.
+fn short_zk(address: &str) -> String {
+   const HEAD: usize = 8;
+   const TAIL: usize = 6;
+
+   let length = address.chars().count();
+
+   if length <= HEAD + TAIL + 1 {
+      return address.to_owned();
+   }
+
+   let head: String = address.chars().take(HEAD).collect();
+   let tail: String = address.chars().skip(length - TAIL).collect();
+
+   format!("{head}…{tail}")
+}
+
 /// One sentence for the user, spoken when nothing asked them first.
 ///
 /// It names the agent that acted rather than "the agent": the record outlives the profile, a reader
@@ -1175,7 +1207,11 @@ fn sentence(profile: &AgentProfile, call: &ExecCall, done: &TransactionRich) -> 
       ExecCall::Shield(request) => {
          let amount = NumericValue::format_wei(request.amount, request.decimals).flatten();
 
-         format!("shielded {amount} on chain {}", request.chain)
+         format!(
+            "shielded {amount} to {} on chain {}",
+            short_zk(&request.recipient),
+            request.chain
+         )
       }
       ExecCall::Unshield(request) if request.broadcast.self_broadcast => {
          format!("unshielded to {}", display(request.to))
@@ -1276,10 +1312,18 @@ fn record_done(
    };
    entry.tx_hash = Some(done.hash);
    entry.usd_value = (!done.value_sent_usd.is_zero()).then(|| done.value_sent_usd.f64());
-   entry.detail = Some(match done.analysis.review.as_ref() {
+   let mut detail = match done.analysis.review.as_ref() {
       Some(review) => format!("{sentence} — {}", review_sentence(review)),
       None => sentence.clone(),
-   });
+   };
+
+   // The spoken sentence shortens a zk address; the row keeps all of it, because a reader checking where
+   // a private note went cannot do it from the first eight characters.
+   if let ExecCall::Shield(request) = call {
+      detail.push_str(&format!(" (recipient {})", request.recipient));
+   }
+
+   entry.detail = Some(detail);
    entry.latency_ms = started.elapsed().as_millis() as u64;
    entry.client_info = origin.client_info.map(str::to_owned);
 

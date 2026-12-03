@@ -54,7 +54,8 @@ needs, and the meaning of every refusal code; `zeus_status` says what the callin
   credential has done lately.
 - **Writes**: sending a coin or token, sending an NFT, revoking an approval, removing a wallet's
   delegation (never creating one: delegating is the owner's own action), swapping, bridging,
-  shielding, unshielding, merging private notes, adding a pool,
+  shielding into the wallet's own private balance, shielding into another zk address (its own switch),
+  unshielding, merging private notes, adding a pool,
   adding a token to a portfolio (which files the app's own list entry too) or to the token list
   alone, adding or removing a contact, disconnecting a dapp, changing an endpoint, writing a
   settings screen, exporting data, deriving or importing a wallet.
