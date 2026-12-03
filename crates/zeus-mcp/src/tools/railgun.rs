@@ -52,6 +52,7 @@ pub const SHIELD: ToolSpec = ToolSpec {
       "decimals": {"type": "integer", "description": "The token's decimals, as wallet_get reports them. Only for a fungible asset."},
       "amount": {"type": "string", "description": "How much to shield, in whole units, as a decimal string such as 1.25. A fungible asset only."},
       "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."},
+      "dry_run": {"type": "boolean", "description": "Accepted only to answer why it cannot preview: the shield is proved and simulated inside the flow, so nothing is signed."},
       "action_id": {"type": "string", "description": "A client-chosen id. Repeating a call with the same id and arguments replays the first answer instead of shielding twice."}
    }, "required": ["wallet", "chain"], "additionalProperties": false}"#,
    annotations: Annotations::DESTRUCTIVE,
@@ -77,6 +78,7 @@ pub const SHIELD_TO: ToolSpec = ToolSpec {
       "amount": {"type": "string", "description": "How much to shield, in whole units, as a decimal string such as 1.25. A fungible asset only."},
       "recipient": {"type": "string", "description": "The 0zk address whose private note receives it: a contact's zk address, or one the user supplied. Use railgun_shield when the note is this wallet's own."},
       "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."},
+      "dry_run": {"type": "boolean", "description": "Accepted only to answer why it cannot preview: the shield is proved and simulated inside the flow, so nothing is signed."},
       "action_id": {"type": "string", "description": "A client-chosen id. Repeating a call with the same id and arguments replays the first answer instead of shielding twice."}
    }, "required": ["wallet", "chain", "recipient"], "additionalProperties": false}"#,
    annotations: Annotations::DESTRUCTIVE,
@@ -103,6 +105,7 @@ pub const UNSHIELD: ToolSpec = ToolSpec {
       "memo": {"type": "string", "description": "A note attached to the transfer, kept in the wallet's private history."},
       "unwrap_to_eth": {"type": "boolean", "description": "Unwrap the WETH to ETH on the way out. A fungible choice only."},
       "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."},
+      "dry_run": {"type": "boolean", "description": "Accepted only to answer why it cannot preview: the proof is built inside the flow, so nothing is signed."},
       "action_id": {"type": "string", "description": "A client-chosen id. Repeating a call with the same id and arguments replays the first answer instead of unshielding twice."}
    }, "required": ["wallet", "chain", "to"], "additionalProperties": false}"#,
    annotations: Annotations::DESTRUCTIVE,
@@ -121,6 +124,7 @@ pub const MERGE_NOTES: ToolSpec = ToolSpec {
       "decimals": {"type": "integer", "description": "The token's decimals, as wallet_get reports them."},
       "amount": {"type": "string", "description": "How much to consolidate, in whole units, as a decimal string such as 2.5."},
       "priority": {"type": "string", "enum": ["normal", "fast", "very_fast"], "description": "The fee tier; fast by default."},
+      "dry_run": {"type": "boolean", "description": "Accepted only to answer why it cannot preview: the merge is proved inside the flow, so nothing is signed."},
       "action_id": {"type": "string", "description": "A client-chosen id. Repeating a call with the same id and arguments replays the first answer instead of merging twice."}
    }, "required": ["wallet", "chain", "token", "decimals", "amount"], "additionalProperties": false}"#,
    annotations: Annotations::DESTRUCTIVE,
