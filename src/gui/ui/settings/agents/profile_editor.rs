@@ -1333,7 +1333,8 @@ fn capability_sentence(name: &str, tier: RiskTier) -> &'static str {
    if name == "wallet.write.swap" {
       return "Trades this wallet's tokens on Uniswap. When the token's Permit2 allowance is too low, \
               the first swap also sends an unlimited approval to Permit2, Uniswap's canonical \
-              allowance contract; Permit2 cannot move the tokens without a swap.";
+              allowance contract; the allowance alone cannot move the tokens, a transfer still has to \
+              be authorised.";
    }
 
    if name == "wallet.write.delegate" {
