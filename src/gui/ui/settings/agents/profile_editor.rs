@@ -60,12 +60,12 @@ const NFTS_TIP: &str = "What may leave this wallet: no NFT at all, every NFT it 
 
 /// What the price-impact ceiling is for, in one sentence a reader can act on.
 const PRICE_IMPACT_TIP: &str = "How much of a price impact the agent should tolerate in a swap. \
-Keep in mind this is different from slippage, for example if the agent tries to trade on a pool with low liquidity and the price impact is higher than this setting then the swap is refused.";
+Keep in mind this is different from slippage, for example if the agent tries to trade on a pool with low liquidity and the price impact is higher than this setting then the swap is refused. The worst price the swap's own calldata will accept may also not sit further than this below the quote.";
 
 /// What the shortfall ceiling is for.
 const TRANSFER_FEE_TAX_TIP: &str =
    "How much of a transfer/fee tax the agent should tolerate in a transaction.
-This applies to the folowing actions: Send, Shield/Unshield and Bridge.";
+This applies to the following actions: Send, Shield/Unshield and Bridge, including a bridge's own fee.";
 
 /// What the two moving sections hold, in words rather than tier numbers.
 const MOVE_TIP: &str = "Sending and trading move money out of this wallet.";
@@ -1330,6 +1330,12 @@ fn grant_name(name: &str) -> String {
 /// says so instead of borrowing the tier's sentence — a chip that called an EIP-7702 change "what
 /// Zeus shows for this wallet" would be describing something the agent cannot do.
 fn capability_sentence(name: &str, tier: RiskTier) -> &'static str {
+   if name == "wallet.write.swap" {
+      return "Trades this wallet's tokens on Uniswap. When the token's Permit2 allowance is too low, \
+              the first swap also sends an unlimited approval to Permit2, Uniswap's canonical \
+              allowance contract; Permit2 cannot move the tokens without a swap.";
+   }
+
    if name == "wallet.write.delegate" {
       return "Removes this wallet's EIP-7702 delegation, handing the account back to its own key. \
               An agent can never delegate it to a contract; that is your own action in Zeus.";
