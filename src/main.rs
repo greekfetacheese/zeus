@@ -16,6 +16,7 @@ pub mod connector;
 pub use zeus_core as core;
 pub mod embedded;
 pub mod gui;
+pub mod mcp_bridge;
 pub mod runtime;
 pub mod server;
 #[cfg(test)]
@@ -66,6 +67,16 @@ fn main() -> eframe::Result {
    // connector host resolves `data/` from here.
    if let Err(e) = pin_working_dir_to_exe() {
       eprintln!("zeus: cannot anchor the working directory to the binary: {e}");
+   }
+
+   // The bridge and the native host both own stdin/stdout and must never reach the GUI. The bridge
+   // is spawned by a harness at its own startup, so it also has to work before any window exists.
+   if mcp_bridge::is_invocation() {
+      if let Err(e) = mcp_bridge::run() {
+         eprintln!("zeus mcp bridge: {e}");
+         std::process::exit(1);
+      }
+      return Ok(());
    }
 
    // Native messaging uses stdin/stdout. Must run before any tracing to stdout,

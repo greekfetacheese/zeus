@@ -13,8 +13,9 @@ offers is the credentials, not the socket.
 
 Settings → Agents.
 
-1. **New agent** mints a credential and shows its token **once**. Zeus keeps only its hash; a lost
-   token is rotated, not recovered.
+1. **New agent** mints a profile with nothing granted, and its **Connect** panel shows the stable
+   bridge command. The profile keeps a token hash for the legacy HTTP transport; that token is shown
+   once when rotated, and the bridge does not need it.
 2. **Grant** what that credential may do. The grant has two halves:
    - the **wallets** it may act for, each with the capabilities it holds and the tokens and NFTs that
      may leave it — the allowlist is the bound, and an empty one allows nothing;
@@ -29,18 +30,29 @@ grant names it, and the refusal says which switch to turn on. No wallet is visib
 
 ## 2. Connecting a harness
 
-The token is the whole credential. The Agents page's **Connect** panel offers the snippet for the
-harness in front of you, with the port filled in while the server is up.
+The **bridge** is the connection. The Agents page's **Connect** panel offers a command that runs
+`zeus mcp-bridge --profile <profile-id>`; the snippet carries **no port and no token**, so it does not
+go stale when the listener moves or a credential is rotated.
+
+At launch the bridge reads the owner-only session card `data/mcp.json`, which holds the listener's
+current port and one **per-run** token per enabled profile. It re-reads that card on a connection
+failure or a 401, so it follows the listener when it moves: exactly the model the wallet connector's
+extension uses. The per-run token is minted when the server starts (or when a profile is added) and is
+gone with the process; a stale card can at worst present a token the current listener no longer
+accepts. The profile id in the command is not a secret.
 
 | Harness | Transport | What to paste |
 |---|---|---|
-| Claude Code | HTTP | `claude mcp add --transport http zeus http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <token>"` |
-| Any harness with a JSON config | HTTP | `{"mcpServers": {"zeus": {"type": "http", "url": "http://127.0.0.1:<port>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` |
-| Any harness that asks for a URL and a header | HTTP | the URL `http://127.0.0.1:<port>/mcp`, and the header `Authorization: Bearer <token>` |
+| Claude Code | stdio | `claude mcp add --transport stdio zeus -- "<path-to-zeus>" mcp-bridge --profile <profile-id> --session "<path-to-data>/mcp.json"` |
+| Any harness with a JSON config | stdio | `{"mcpServers": {"zeus": {"command": "<path-to-zeus>", "args": ["mcp-bridge", "--profile", "<profile-id>", "--session", "<path-to-data>/mcp.json"]}}}` |
 
-Adding a harness to that table is one row in `src/gui/ui/settings/agents/connect.rs`, not a new
-screen. A token is a credential: treat it like a password for the wallet's grant, and rotate it from
-the page if it leaks.
+Any harness that speaks MCP over stdio uses the same bridge; only the config shape differs. Adding a
+harness to that table is one row in `src/gui/ui/settings/agents/connect.rs`, not a new screen.
+
+The listener still serves the bridge over loopback HTTP, and the profile's own token still works there
+for a harness that only speaks HTTP — but that transport is tied to the port, so the Connect panel no
+longer offers it. Treat a token as a password for the wallet's grant, and rotate it from the page if
+it leaks; the bridge command does not change.
 
 ## 3. What an agent can do
 

@@ -1,4 +1,4 @@
-//! Settings → Agents: the list of agents, the four screens behind each one, and the token shown once.
+//! Settings → Agents: the list of agents, the four screens behind each one, and the bridge command.
 //!
 //! The page is drawn headlessly like every other settings page, so what it says is checked on the
 //! tree a reader is handed rather than on the pixels.
@@ -113,10 +113,12 @@ fn an_agent_opens_onto_its_own_four_screens() {
       );
    }
 
-   // The Profile screen is the one it opens onto, and the token is what it is about.
+   // The Profile screen is the one it opens onto, and the bridge command is what it is about.
    let names = button_names(&nodes);
    assert!(
-      names.contains(&"Rename") && names.contains(&"Rotate token") && names.contains(&"Delete"),
+      names.contains(&"Rename")
+         && names.contains(&"Rotate HTTP token")
+         && names.contains(&"Delete"),
       "the profile screen must offer what a credential can have done to it: {names:?}"
    );
 
@@ -211,10 +213,10 @@ fn a_pending_change_says_the_window_has_to_close() {
    );
 }
 
-/// A credential is created by one press, its token is shown once, and the Connect panel is where a
-/// harness is pointed at it.
+/// A credential is created by one press, and the Connect panel shows the stable bridge command a
+/// harness is pointed at.
 #[test]
-fn creating_an_agent_shows_its_token_once() {
+fn creating_an_agent_shows_the_bridge_command() {
    let (ctx, mut gui, zeus) = settings_window();
 
    zeus.write(|zeus| {
@@ -251,24 +253,18 @@ fn creating_an_agent_shows_its_token_once() {
 
    let names = button_names(&nodes);
    assert!(
-      names.contains(&"Copy JSON snippet"),
-      "the token is carried by the snippet, so that is what copies it: {names:?}"
-   );
-   assert!(
-      names.contains(&"Done"),
-      "the token screen must be dismissable: {names:?}"
+      names.contains(&"Copy JSON snippet") && names.contains(&"Copy command"),
+      "the bridge command is what a harness copies: {names:?}"
    );
 
    let words = spoken_text(&nodes);
    assert!(
-      words.iter().any(|text| text.contains("shown once")),
-      "the page must say the token is shown once: {words:?}"
+      words.iter().any(|text| text.contains("no port or token in the snippet")),
+      "the page must say the snippet carries no secret: {words:?}"
    );
    assert!(
-      words
-         .iter()
-         .any(|text| text.contains("The server has not come up yet, so the address is not known.")),
-      "a snippet without a port must say so: {words:?}"
+      words.iter().any(|text| text.contains("the bridge will connect")),
+      "the page must say the bridge follows Zeus: {words:?}"
    );
 }
 

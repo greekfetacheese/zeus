@@ -70,7 +70,8 @@ const AGENT_FRAME_WIDTH: f32 = 600.0;
 /// Which of an agent's four screens is in front.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
-   /// What the agent is: its name, and the token that is its whole credential.
+   /// What the agent is: its name, the stable bridge command, and the legacy HTTP token after a
+   /// rotation.
    #[default]
    Profile,
    /// What it may do on each wallet.
@@ -121,9 +122,12 @@ pub struct AgentsUi {
    draft: Option<AgentProfile>,
    /// Whether `draft` holds an edit the store has not seen.
    edited: bool,
-   /// The one visible token a create or a rotation minted, with the profile it belongs to. It is
-   /// never stored: the profile holds its hash, and this field is the only copy that exists.
+   /// The one visible token a rotation minted, with the profile it belongs to. It is never stored:
+   /// the profile holds its hash, and this field is the only copy that exists. The bridge does not use
+   /// it; it is shown only for a harness that still speaks the legacy HTTP transport.
    token: Option<(AgentProfileId, String)>,
+   /// The profile whose bridge credentials this page has already refreshed into the session card.
+   bridge_refreshed: Option<AgentProfileId>,
    /// What the Rename field holds, and whose name it is editing.
    rename: String,
    rename_for: Option<AgentProfileId>,
@@ -159,6 +163,7 @@ impl AgentsUi {
       self.flush(ctx, handle);
 
       self.token = None;
+      self.bridge_refreshed = None;
       self.confirm_delete = None;
       self.editor.reset();
       self.grants.close();
@@ -362,6 +367,9 @@ impl AgentsUi {
                         // cannot disagree.
                         self.flush(ctx, handle);
                         ctx.agent_profiles.set_enabled(&profile.id, enabled);
+                        // A profile switched back on needs a bridge token in the card before its
+                        // Connect panel is copied; the next profile draw refreshes it.
+                        self.bridge_refreshed = None;
                         // The kill switch is the credential's own flag rather than a draft, so it is
                         // written now, the way a rotation is: a switch that only lives in memory is
                         // released by the next launch.
@@ -471,7 +479,8 @@ impl AgentsUi {
 
       self.tab = Tab::at(index);
    }
-   /// What the agent is: its name, and — once, when it is new — the snippet that carries its token.
+   /// What the agent is: its name, the stable bridge command, and — after a rotation — the legacy
+   /// HTTP token.
    fn profile_tab(
       &mut self,
       ctx: &mut ZeusContext,
@@ -483,36 +492,53 @@ impl AgentsUi {
    ) -> bool {
       let renamed = self.identity(profile, theme, ui);
 
-      let token = match self.token.clone() {
-         Some((token_for, token)) if token_for == profile.id => Some(token),
-         _ => None,
-      };
+      ui.add_space(theme.spacing.md);
 
-      match token {
-         Some(token) => {
-            ui.add_space(theme.spacing.md);
-
-            // The token is not drawn on its own any more: it is inside the snippet a harness is
-            // pasted into, which is the only thing a user does with it. Done is the panel's own
-            // control, so it is the panel that reports the press.
-            let outcome = connect::show(ui, theme, server::running(server), &token);
-
-            if let Some(sentence) = outcome.notice {
-               self.notice = Some(sentence);
-            }
-
-            if outcome.done {
-               self.token = None;
-            }
+      // The bridge command is stable and carries no secret, so the panel is available for every
+      // selected profile, not only in the frame after a token was minted. Refreshing once per profile
+      // visit adds a new profile's per-run token to the card and keeps existing ones unchanged.
+      if self.bridge_refreshed.as_ref() != Some(&profile.id) {
+         if let Some(server) = server.as_ref()
+            && let Err(error) = server.refresh_bridge_tokens()
+         {
+            self.notice = Some(format!(
+               "Could not prepare the bridge session: {error}"
+            ));
          }
-         None => {
-            ui.add_space(theme.spacing.md);
-            self.token_actions(ctx, handle, profile, theme, ui);
-            ui.add_space(theme.spacing.sm);
-            let text = "The token is shown once, when the agent is created or its token is rotated, \
-                        so the Connect panel appears only while one is on screen.";
-            let label = Label::text(RichText::new(text).size(theme.typography.normal)).wrap();
-            ui.add(label);
+
+         self.bridge_refreshed = Some(profile.id.clone());
+      }
+
+      let running = server::running(server).is_some();
+      let outcome = connect::show(ui, theme, profile.id.as_str(), running);
+
+      if let Some(sentence) = outcome.notice {
+         self.notice = Some(sentence);
+      }
+
+      ui.add_space(theme.spacing.sm);
+      self.token_actions(ctx, handle, profile, theme, ui);
+
+      // The bridge does not use this token. It is drawn only after a rotation, for a harness that
+      // still speaks the legacy HTTP transport, and Done dismisses the one copy.
+      if let Some((token_for, token)) = self.token.clone()
+         && token_for == profile.id
+      {
+         ui.add_space(theme.spacing.md);
+
+         let text = "Legacy HTTP token (only for a harness that still uses the HTTP URL). The bridge \
+                     command above does not need it.";
+         ui.add(Label::text(RichText::new(text).size(theme.typography.normal)).wrap());
+         ui.add_space(theme.spacing.xs);
+         ui.add(Label::text(RichText::new(token).monospace().size(theme.typography.normal)).wrap());
+         ui.add_space(theme.spacing.xs);
+
+         let done = Button::new(RichText::new("Done").size(theme.typography.normal))
+            .min_size(vec2(90.0, CONTROL))
+            .label_align(Align::Center);
+
+         if ui.add(done).clicked() {
+            self.token = None;
          }
       }
 
@@ -669,8 +695,8 @@ impl AgentsUi {
       ui.horizontal(|ui| {
          ui.spacing_mut().item_spacing.x = theme.spacing.sm;
 
-         let rotate = Button::new(RichText::new("Rotate token").size(theme.typography.normal))
-            .min_size(vec2(130.0, CONTROL))
+         let rotate = Button::new(RichText::new("Rotate HTTP token").size(theme.typography.normal))
+            .min_size(vec2(160.0, CONTROL))
             .label_align(Align::Center);
 
          if ui.add(rotate).clicked() {
@@ -816,7 +842,7 @@ impl AgentsUi {
       // The edits belong to the agent that is open, not to the one about to be created.
       self.flush(ctx, handle);
 
-      let (token, hash) = generate_token();
+      let (_, hash) = generate_token();
       let created_at = TimeStamp::now_as_secs().unwrap_or_default().timestamp();
       let profile = AgentProfile::new("New agent", hash, created_at);
 
@@ -824,10 +850,12 @@ impl AgentsUi {
 
       self.selected = Some(profile.id.clone());
       self.tab = Tab::Profile;
-      self.token = Some((profile.id, token.as_str().to_owned()));
+      self.token = None;
+      self.bridge_refreshed = None;
       self.rename_for = None;
       self.notice = Some(
-         "Profile created with nothing granted. Copy its token now, then grant what it may do."
+         "Profile created with nothing granted. Copy the Connect command below, then grant what it \
+          may do."
             .to_owned(),
       );
    }
@@ -846,7 +874,8 @@ impl AgentsUi {
          self.token = Some((profile.id.clone(), token.as_str().to_owned()));
          self.tab = Tab::Profile;
          self.notice = Some(format!(
-            "New token for {}. The old one no longer works; copy this one now.",
+            "New HTTP token for {}. The old one no longer works; copy this one now. The bridge \
+             command is unchanged.",
             profile.label
          ));
       }
