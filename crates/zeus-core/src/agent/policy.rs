@@ -69,6 +69,10 @@ pub enum Denial {
    PriceImpact(Box<Impact>),
    /// Less arrived than the flow promised: a transfer tax, a fee-on-transfer token, a hook's cut.
    OutputShortfall(Box<Shortfall>),
+   /// The swap's calldata would accept a worse price than the grant's impact ceiling permits.
+   ExecutionSlippage { bps: u16, allowed_bps: u16 },
+   /// The bridge's own cut is larger than the grant's shortfall ceiling permits.
+   BridgeFee { bps: u16, allowed_bps: u16 },
    /// The grant wants the output priced and the app has no price for it, so nobody can say what the
    /// transaction is worth.
    PriceUnavailable { currencies: Vec<Currency> },
@@ -145,6 +149,8 @@ impl Denial {
          Self::NftNotAllowed { .. } => "NFT_NOT_ALLOWED",
          Self::PriceImpact { .. } => "PRICE_IMPACT",
          Self::OutputShortfall { .. } => "OUTPUT_SHORTFALL",
+         Self::ExecutionSlippage { .. } => "EXECUTION_SLIPPAGE",
+         Self::BridgeFee { .. } => "BRIDGE_FEE",
          Self::PriceUnavailable { .. } => "PRICE_UNAVAILABLE",
       }
    }
@@ -203,6 +209,18 @@ impl fmt::Display for Denial {
             }
          }
          Self::OutputShortfall(shortfall) => f.write_str(&shortfall_sentence(shortfall)),
+         Self::ExecutionSlippage { bps, allowed_bps } => write!(
+            f,
+            "the swap's minimum output accepts {} below its quote where this grant allows {}",
+            percent(*bps),
+            percent(*allowed_bps)
+         ),
+         Self::BridgeFee { bps, allowed_bps } => write!(
+            f,
+            "the bridge keeps {} where this grant allows {}",
+            percent(*bps),
+            percent(*allowed_bps)
+         ),
          Self::PriceUnavailable { currencies } => {
             let names: Vec<&str> = currencies.iter().map(Currency::symbol).collect();
 
@@ -415,10 +433,11 @@ pub fn authorise(
 /// Every mode asks it. The ceilings belong to the grant and not to the window, which shows the simulation
 /// and is answered by someone who may not read it, so a mode cannot lift them.
 ///
-/// Three questions in the order a person asks them. Is what arrives worth enough to be worth pricing at
+/// Four questions in the order a person asks them. Is what arrives worth enough to be worth pricing at
 /// all — a grant that sets a dollar ceiling cannot honour one for an amount the app cannot price, so an
 /// unpriced leg is refused rather than counted as free. Is the trade buying as much as its quote said it
-/// would, after the bridge's own cut. And does the amount that arrives match the amount promised.
+/// would, after the bridge's own cut. Is the worst price the calldata will accept still inside that
+/// ceiling. And does the amount that arrives match the amount promised.
 fn review_denial(
    ctx: &ZeusCtx,
    profile: &AgentProfile,
@@ -452,6 +471,31 @@ fn review_denial(
       })));
    }
 
+   // The swap's calldata floor is the worst price it can execute at. The simulation can look clean and
+   // the quote can be good, but a floor far below the quote lets a sandwich take the difference after
+   // the window closes; the grant's impact ceiling has to bound that number too.
+   if let Some(floor) = promise.floor()
+      && let Some(bps) = floor_shortfall_bps(promise.expected_out(), floor)
+      && bps > profile.max_price_impact_bps
+   {
+      return Some(Denial::ExecutionSlippage {
+         bps,
+         allowed_bps: profile.max_price_impact_bps,
+      });
+   }
+
+   // A bridge states its own cut as a fee rather than as a shortfall, because the quote already took it
+   // off the output; the shortfall measure is therefore zero by construction. The fee is still a cost
+   // the grant has to bound, so it is read against the same shortfall ceiling.
+   if let Some(bps) = review.fee_bps
+      && bps > profile.max_transfer_shortfall_bps
+   {
+      return Some(Denial::BridgeFee {
+         bps,
+         allowed_bps: profile.max_transfer_shortfall_bps,
+      });
+   }
+
    if let Some(bps) = review.shortfall_bps
       && bps > profile.max_transfer_shortfall_bps
       && let Some(measured) = measured_out(promise, analysis)
@@ -466,6 +510,22 @@ fn review_denial(
    }
 
    None
+}
+
+/// How far a swap's calldata floor sits below what its quote promised, in basis points.
+///
+/// The floor is the least the router will accept once the transaction is signed, so this is the worst
+/// loss the trade can take after the confirmation — the number the price-impact ceiling has to bound.
+fn floor_shortfall_bps(expected: &NumericValue, floor: &NumericValue) -> Option<u16> {
+   let expected = expected.f64();
+
+   if expected <= 0.0 || !expected.is_finite() {
+      return None;
+   }
+
+   let shortfall = (1.0 - (floor.f64() / expected)) * 10_000.0;
+
+   Some(shortfall.clamp(0.0, f64::from(u16::MAX)) as u16)
 }
 
 /// Whether the vault is open: unlocked in this run, and not auto-locked since.

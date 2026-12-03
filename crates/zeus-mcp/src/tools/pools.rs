@@ -127,11 +127,16 @@ fn add(call: &Call, arguments: Value) -> ToolFuture<'_> {
          }
       }
 
+      let detail = format!(
+         "Track a {version:?} pool on chain {chain}: {token_a:#x} / {token_b:#x}, fee {fee}"
+      );
+
       gate_write(
          call,
          "pools_add",
          &intent(),
          &format!("Let the agent start tracking a pool on chain {chain}?"),
+         &detail,
       )
       .await?;
 

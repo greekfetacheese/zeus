@@ -232,6 +232,19 @@ fn describe(call: &Call, arguments: Value) -> ToolFuture<'_> {
    })
 }
 
+/// The confirmation window's second line for one patch: the values it would write, bounded so a
+/// keyboard map cannot turn the prompt into a wall of text.
+fn patch_detail(screen: &str, patch: &Value) -> String {
+   let text = serde_json::to_string(patch).unwrap_or_default();
+   let mut detail = format!("{screen}: {text}");
+
+   if detail.chars().count() > 600 {
+      detail = detail.chars().take(600).collect::<String>() + "…";
+   }
+
+   detail
+}
+
 fn set(call: &Call, arguments: Value) -> ToolFuture<'_> {
    Box::pin(async move {
       let screen_name = string_argument(&arguments, "screen")?.to_owned();
@@ -266,6 +279,7 @@ fn set(call: &Call, arguments: Value) -> ToolFuture<'_> {
       // happens here. It is the same gate every other tool reaches through run(), and it asks the user
       // when the profile's mode says every change is a question.
       let title = format!("Let the agent write the {screen_name} settings?");
+      let detail = patch_detail(&screen_name, &patch);
 
       gate_write(
          call,
@@ -274,6 +288,7 @@ fn set(call: &Call, arguments: Value) -> ToolFuture<'_> {
             capability: screen.capability,
          },
          &title,
+         &detail,
       )
       .await?;
 
@@ -339,6 +354,7 @@ async fn write_bin(call: &Call, screen: BinScreen, patch: Value) -> Result<ToolO
       "Let the agent write the {} settings?",
       screen.name
    );
+   let detail = patch_detail(screen.name, &patch);
 
    gate_write(
       call,
@@ -347,6 +363,7 @@ async fn write_bin(call: &Call, screen: BinScreen, patch: Value) -> Result<ToolO
          capability: screen.write,
       },
       &title,
+      &detail,
    )
    .await?;
 

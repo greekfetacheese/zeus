@@ -69,16 +69,18 @@ Two ceilings bound every agent action, in either mode, both read from the grant 
 against what the tool was promised rather than against a price:
 
 - **Max price impact** (5% by default) — a swap whose simulated output is worth this much less than its
-  quote is refused with `PRICE_IMPACT`.
+  quote is refused with `PRICE_IMPACT`, and so is a swap whose signed calldata would accept a price
+  that far below the quote (the floor the slippage setting produces), with `EXECUTION_SLIPPAGE`.
 - **Max shortfall** (1% by default) — an action that delivers this much less than the amount it promised
   is refused with `OUTPUT_SHORTFALL`. This is the one that catches a transfer tax: the simulation
   measures what the recipient actually receives, not what the calldata asked for.
 
 A token Zeus has no dollar price for cannot have its impact measured, and an action whose output is
 unpriced is refused with `PRICE_UNAVAILABLE` rather than guessed at. A bridge's own fee is not part of
-the comparison: it is the bargain rather than a loss, so it comes off the quote before the two are
-measured. All three refusals travel as `SIMULATION_REFUSED` over MCP, and the message carries the
-numbers: "the trade loses 5.01% to price impact where this grant allows 5.00%". Both ceilings live in
+the price-impact comparison: it is the bargain rather than a loss, so it comes off the quote before the
+two are measured. It is still a cost the grant bounds, so a fee past the shortfall ceiling is refused
+with `BRIDGE_FEE`. All of these refusals travel as `SIMULATION_REFUSED` over MCP, and the message
+carries the numbers: "the trade loses 5.01% to price impact where this grant allows 5.00%". Both ceilings live in
 the grant editor, and they hold whatever the profile's mode is: the window a person answers shows the
 simulation, not these ceilings, and it is answered by someone who may click through — so a mode does not
 lift them. A profile that asks before every change still asks; the ceilings decide what it is allowed to
@@ -89,7 +91,7 @@ Every money answer carries the reading beside the diffs, whether it was allowed 
     "review": {
       "price_impact_bps": 29,      // what the trade lost against its quote
       "shortfall_bps": 0,          // what arrived short of what was promised
-      "fee_bps": null,             // a bridge's own cut, excluded from the comparison
+      "fee_bps": null,             // a bridge's own cut, excluded from price impact but bounded
       "usd_in": 1700.0, "usd_out": 1695.0,
       "unpriced": [],              // currencies nobody could price
       "measured": true, "complete": true

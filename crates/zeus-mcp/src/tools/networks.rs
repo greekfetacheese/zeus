@@ -71,8 +71,16 @@ fn set_rpc(call: &Call, arguments: Value) -> ToolFuture<'_> {
       // The table's gate ran already, so this second look is only for the mode where the profile asks
       // about every change — a decision that gate flattens to "allowed".
       let question = format!("Let the agent change an RPC endpoint on chain {chain}?");
+      let detail = format!("{action} {url} on chain {chain}");
 
-      gate_write(call, "networks_set_rpc", &intent(), &question).await?;
+      gate_write(
+         call,
+         "networks_set_rpc",
+         &intent(),
+         &question,
+         &detail,
+      )
+      .await?;
 
       let manager = call.ctx.get_client_manager();
 

@@ -1451,6 +1451,69 @@ fn an_autonomous_swap_at_the_impact_ceiling_is_allowed_and_one_basis_point_over_
 }
 
 #[test]
+fn a_swap_whose_floor_accepts_more_than_the_impact_ceiling_is_refused() {
+   let mut autonomous = sample_profile();
+   autonomous.mode = ProfileMode::Authorized;
+   let ctx = priced();
+
+   let (analysis, mut promise) = swap_of(1_615.0, 1_615.0);
+   let TxPromise::Swap { floor, .. } = &mut promise else {
+      panic!("the helper builds a swap")
+   };
+
+   // 19.5% below the quote, where the grant allows 5%.
+   *floor = NumericValue::from_f64(1_300.0);
+
+   let Decision::Denied(denial) = authorise(&ctx, &autonomous, &analysis, Some(&promise)) else {
+      panic!("a floor past the impact ceiling must not be signed without a human")
+   };
+
+   assert_eq!(denial.code(), "EXECUTION_SLIPPAGE");
+
+   let Denial::ExecutionSlippage { bps, allowed_bps } = &denial else {
+      panic!("the refusal carries the floor it was made from")
+   };
+
+   assert_eq!(*bps, 1_950);
+   assert_eq!(*allowed_bps, DEFAULT_MAX_PRICE_IMPACT_BPS);
+
+   let sentence = denial.to_string();
+   assert!(sentence.contains("19.50%"), "{sentence}");
+   assert!(sentence.contains("5.00%"), "{sentence}");
+}
+
+#[test]
+fn a_bridge_fee_past_the_shortfall_ceiling_is_refused() {
+   let mut autonomous = sample_profile();
+   autonomous.mode = ProfileMode::Authorized;
+   let ctx = priced();
+
+   // 1 ETH in, 0.95 out: a 5% bridge cut, past the default 1%.
+   let mut analysis = simulated(alice(), 1);
+   analysis.set_measured_out(NumericValue::from_f64(0.95));
+
+   let promise = TxPromise::Bridge {
+      input: Amount::new(Currency::native(1), NumericValue::from_f64(1.0)),
+      output: Currency::native(1),
+      expected_out: NumericValue::from_f64(1.0),
+      fee: Some(NumericValue::from_f64(0.05)),
+   };
+
+   let Decision::Denied(denial) = authorise(&ctx, &autonomous, &analysis, Some(&promise)) else {
+      panic!("a bridge fee past the ceiling must not run without a human")
+   };
+
+   assert_eq!(denial.code(), "BRIDGE_FEE");
+
+   let Denial::BridgeFee { bps, allowed_bps } = &denial else {
+      panic!("the refusal carries the fee it was made from")
+   };
+
+   assert_eq!(*bps, 500);
+   assert_eq!(*allowed_bps, DEFAULT_MAX_TRANSFER_SHORTFALL_BPS);
+}
+
+#[test]
 fn an_autonomous_send_that_arrives_short_is_refused_and_the_ceiling_is_the_last_one_allowed() {
    let profile = sample_profile();
    let ctx = priced();

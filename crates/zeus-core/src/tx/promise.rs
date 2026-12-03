@@ -95,10 +95,23 @@ impl TxPromise {
    /// The fee the bargain already allows: a bridge's own cut, or Railgun's on a shield.
    ///
    /// The review takes it off the promise before comparing, so a flow that legitimately pays it is not
-   /// read as arriving short — and a flow that arrives short *past* it still is.
+   /// read as arriving short — and a flow that arrives short *past* it still is. A bridge's fee is also
+   /// bounded on its own, because it is stated as the difference the output already excludes.
    pub fn fee(&self) -> Option<&NumericValue> {
       match self {
          Self::Bridge { fee, .. } | Self::Shield { fee, .. } => fee.as_ref(),
+         _ => None,
+      }
+   }
+
+   /// The least the calldata will accept, for the one promise that carries a floor.
+   ///
+   /// A swap states this separately from its quote: the quote is what the route promised, the floor is
+   /// what the signed calldata will actually accept, and the difference is the loss a sandwich can take
+   /// after the confirmation closes.
+   pub fn floor(&self) -> Option<&NumericValue> {
+      match self {
+         Self::Swap { floor, .. } => Some(floor),
          _ => None,
       }
    }

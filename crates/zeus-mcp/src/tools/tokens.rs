@@ -99,11 +99,14 @@ fn add(call: &Call, arguments: Value) -> ToolFuture<'_> {
          .ok_or_else(|| ToolError::validation("chain is required: a token lives on one chain"))?;
       let address = required_address(&arguments, "token")?;
 
+      let detail = format!("Add {address:#x} on chain {chain} to the token list");
+
       gate_write(
          call,
          "currency_add",
          &intent(),
          &format!("Let the agent add a token on chain {chain} to Zeus's token list?"),
+         &detail,
       )
       .await?;
 

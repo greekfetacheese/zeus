@@ -283,7 +283,7 @@ fn unshield(call: &Call, arguments: Value) -> ToolFuture<'_> {
 
       let answer = action::run(call, "railgun_unshield", &arguments, async move {
          if overrides {
-            admit_bundler(&held).await?;
+            admit_bundler(&held, bundler.as_deref().unwrap_or_default()).await?;
          }
 
          let mut answer = super::tx::perform(&held, "railgun_unshield", capability, wanted).await?;
@@ -470,7 +470,9 @@ fn broadcast_argument(arguments: &Value) -> Result<Broadcast, ToolError> {
 ///
 /// The question is asked before the unshield runs, because a refusal should cost nothing. What it
 /// authorises is the write, which remember_bundler performs once the unshield has landed.
-async fn admit_bundler(call: &Call) -> Result<(), ToolError> {
+async fn admit_bundler(call: &Call, url: &str) -> Result<(), ToolError> {
+   let detail = format!("Use {url} for this unshield and store it as the default");
+
    super::gate_write(
       call,
       "railgun_unshield",
@@ -478,6 +480,7 @@ async fn admit_bundler(call: &Call) -> Result<(), ToolError> {
          capability: "settings.unshield.write",
       },
       "Let the agent change the unshield bundler URL?",
+      &detail,
    )
    .await
 }

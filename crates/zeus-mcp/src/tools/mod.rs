@@ -643,6 +643,8 @@ fn denial_error(denial: &Denial, capability: &str) -> ToolError {
       // what it would have done. Each carries its own code so a model can say which one it was.
       Denial::PriceImpact { .. }
       | Denial::OutputShortfall { .. }
+      | Denial::ExecutionSlippage { .. }
+      | Denial::BridgeFee { .. }
       | Denial::PriceUnavailable { .. } => ErrorCode::SimulationRefused,
    };
 
@@ -668,8 +670,9 @@ pub async fn ask_user(
    subject: &str,
    capability: &str,
    title: &str,
+   detail: &str,
 ) -> Result<(), ToolError> {
-   let Err(error) = zeus_core::agent::settings::confirm(title).await else {
+   let Err(error) = zeus_core::agent::settings::confirm(title, Some(detail)).await else {
       return Ok(());
    };
 
@@ -702,9 +705,12 @@ pub async fn gate_write(
    tool: &str,
    intent: &Intent,
    title: &str,
+   detail: &str,
 ) -> Result<(), ToolError> {
    match decide(call, tool, intent) {
-      Decision::Allowed { prompt: true } => ask_user(call, tool, intent.capability(), title).await,
+      Decision::Allowed { prompt: true } => {
+         ask_user(call, tool, intent.capability(), title, detail).await
+      }
       decision => refusal(intent, decision),
    }
 }

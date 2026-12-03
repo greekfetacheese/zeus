@@ -241,6 +241,12 @@ fn derive(call: &Call, arguments: Value) -> ToolFuture<'_> {
          )));
       }
 
+      let detail = format!(
+         "Derive {count} wallet{}{}",
+         if count == 1 { "" } else { "s" },
+         name.as_deref().map(|name| format!(", named {name}")).unwrap_or_default()
+      );
+
       gate_write(
          call,
          "wallets_derive",
@@ -248,6 +254,7 @@ fn derive(call: &Call, arguments: Value) -> ToolFuture<'_> {
             capability: DERIVE_CAPABILITY,
          },
          "Let the agent derive a new wallet?",
+         &detail,
       )
       .await?;
 

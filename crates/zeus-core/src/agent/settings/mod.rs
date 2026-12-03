@@ -172,11 +172,13 @@ impl std::error::Error for SettingsError {}
 ///
 /// The window is the app's generic yes/no prompt — the one a dapp's network switch already uses — and
 /// the answer is the user's alone: there is no default, and a prompt that cannot be drawn refuses the
-/// write rather than assuming it. It waits, so the caller runs it off the frame path.
-pub async fn confirm(title: &str) -> Result<(), SettingsError> {
+/// write rather than assuming it. The detail is the change itself, on the window's second line, so the
+/// person answering can see the URL, address or value the title can only name. It waits, so the caller
+/// runs it off the frame path.
+pub async fn confirm(title: &str, detail: Option<&str>) -> Result<(), SettingsError> {
    match ui::host().open_confirm(ConfirmRequest {
       title: title.to_owned(),
-      msg2: None,
+      msg2: detail.map(str::to_owned),
       from_dapp: false,
    }) {
       PromptOpen::Opened => {}

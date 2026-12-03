@@ -58,11 +58,14 @@ fn disconnect(call: &Call, arguments: Value) -> ToolFuture<'_> {
          ));
       }
 
+      let detail = format!("Disconnect {origin}");
+
       gate_write(
          call,
          "dapps_disconnect",
          &intent(),
          "Let the agent disconnect a site from the wallet?",
+         &detail,
       )
       .await?;
 

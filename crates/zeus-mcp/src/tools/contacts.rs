@@ -8,7 +8,7 @@
 //! `settings_set` reaches, and the two paths cannot disagree about what a contact is.
 
 use super::{
-   Call, ToolFuture, ToolOutput, ToolSpec, gate_write, record_allowed, settings_error,
+   Call, ToolFuture, ToolOutput, ToolSpec, gate_write, record_changed, settings_error,
    string_argument,
 };
 use crate::error::ToolError;
@@ -93,6 +93,16 @@ fn add(call: &Call, arguments: Value) -> ToolFuture<'_> {
          Address::from_str(&contact.evm_address).is_ok_and(|stored| stored == parsed)
       });
 
+      // The window's second line is the change itself: a title that says only "the contacts book"
+      // leaves the person answering unable to see which label is about to point where.
+      let detail = match &existing {
+         Some(contact) => format!("Rename {} to {name}", contact.evm_address),
+         None => match &zk_address {
+            Some(zk_address) => format!("Add {name} → {parsed:#x} (zk address {zk_address})"),
+            None => format!("Add {name} → {parsed:#x}"),
+         },
+      };
+
       let patch = match existing {
          Some(contact) => {
             if zk_address.is_some() {
@@ -119,6 +129,7 @@ fn add(call: &Call, arguments: Value) -> ToolFuture<'_> {
          "contacts_add",
          &intent(),
          "Let the agent change the contacts book?",
+         &detail,
       )
       .await?;
 
@@ -127,11 +138,13 @@ fn add(call: &Call, arguments: Value) -> ToolFuture<'_> {
       let mut data = json!({"changed": applied.changed, "address": format!("{parsed:#x}")});
 
       if !applied.changed.is_empty() {
-         record_allowed(call, "contacts_add", CAPABILITY);
+         record_changed(call, "contacts_add", CAPABILITY, &detail);
+
+         let short = zeus_core::platform::truncate_address(format!("{parsed:#x}"));
 
          ui::announce(&match applied.changed[0] {
-            "rename" => format!("Agent renamed a contact to {name}"),
-            _ => format!("Agent added a contact: {name}"),
+            "rename" => format!("Agent renamed a contact to {name} ({short})"),
+            _ => format!("Agent added a contact: {name} ({short})"),
          });
       }
 
@@ -149,11 +162,15 @@ fn remove(call: &Call, arguments: Value) -> ToolFuture<'_> {
    Box::pin(async move {
       let address = string_argument(&arguments, "address")?.trim().to_owned();
 
+      let detail = format!("Remove contact {address}");
+      let short = zeus_core::platform::truncate_address(address.clone());
+
       gate_write(
          call,
          "contacts_remove",
          &intent(),
          "Let the agent remove a contact?",
+         &detail,
       )
       .await?;
 
@@ -162,8 +179,8 @@ fn remove(call: &Call, arguments: Value) -> ToolFuture<'_> {
       let mut data = json!({"changed": applied.changed});
 
       if !applied.changed.is_empty() {
-         record_allowed(call, "contacts_remove", CAPABILITY);
-         ui::announce("Agent removed a contact");
+         record_changed(call, "contacts_remove", CAPABILITY, &detail);
+         ui::announce(&format!("Agent removed a contact ({short})"));
       }
 
       if call.profile.allows_global("settings.contacts.read") {
