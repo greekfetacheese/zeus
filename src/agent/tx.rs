@@ -24,6 +24,7 @@ use zeus_eth::currency::{Currency, ERC20Token, NativeCurrency};
 use zeus_eth::nft::{NftStandard, NftToken};
 use zeus_eth::types::ChainId;
 use zeus_eth::utils::NumericValue;
+use zeus_railgun::RailgunAddress;
 
 /// Send the chain's own coin, or the token a call named.
 pub async fn send(
@@ -193,6 +194,15 @@ pub async fn shield(
    )
    .await?;
    let amount = NumericValue::format_wei(request.amount, request.decimals);
+
+   // A 0zk address the caller wrote is the caller's to fix: its checksum is checked here rather than in
+   // the flow, so a mistyped one is a validation error naming the address instead of the flow's own
+   // sentence arriving as an unclassified failure the model is told not to retry.
+   if let Err(error) = RailgunAddress::from_zk_address(&request.recipient) {
+      return Err(ExecError::Invalid(format!(
+         "recipient is not a 0zk address: {error}"
+      )));
+   }
 
    offloaded(move || {
       crate::runtime::rt().block_on(shield_flow(
