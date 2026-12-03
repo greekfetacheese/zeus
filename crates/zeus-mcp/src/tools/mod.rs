@@ -31,6 +31,8 @@ pub mod wallet;
 #[cfg(test)]
 mod schemas;
 
+mod validation;
+
 use crate::error::{ErrorCode, ProtocolError, ToolError};
 use crate::now_secs;
 use crate::ops::AgentOps;
@@ -290,6 +292,12 @@ pub async fn call_request(
 /// profile. Asking the catalog rather than the tool table keeps the two from drifting.
 pub async fn run(spec: &ToolSpec, call: &Call, arguments: Value) -> Result<ToolOutput, ToolError> {
    let started = Instant::now();
+
+   // The schema is the contract the caller was shown. Check it before the gate, because a refusal here
+   // is about the request and costs nothing, while a field silently defaulted is an action nobody asked
+   // for: a dryRun spelling must not read as "broadcast", and a mistyped token must not read as the coin.
+   validation::check(spec, &arguments)?;
+
    let wallet = wallet_of(&arguments);
    let chain = chain_of(&arguments);
 
