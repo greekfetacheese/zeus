@@ -498,12 +498,16 @@ impl AgentsUi {
       // selected profile, not only in the frame after a token was minted. Refreshing once per profile
       // visit adds a new profile's per-run token to the card and keeps existing ones unchanged.
       if self.bridge_refreshed.as_ref() != Some(&profile.id) {
-         if let Some(server) = server.as_ref()
-            && let Err(error) = server.refresh_bridge_tokens()
-         {
-            self.notice = Some(format!(
-               "Could not prepare the bridge session: {error}"
-            ));
+         if let Some(server) = server.as_ref() {
+            // The page already holds the context write lock; hand the profiles over rather than
+            // letting the handle re-enter that lock.
+            let profiles = ctx.agent_profiles.profiles();
+
+            if let Err(error) = server.refresh_bridge_tokens(&profiles) {
+               self.notice = Some(format!(
+                  "Could not prepare the bridge session: {error}"
+               ));
+            }
          }
 
          self.bridge_refreshed = Some(profile.id.clone());

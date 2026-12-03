@@ -38,7 +38,7 @@ use warp::http::header::{HeaderValue, WWW_AUTHENTICATE};
 use warp::reply::Response;
 use warp::{Filter, Rejection, Reply};
 use zeus_core::ZeusCtx;
-use zeus_core::agent::generate_token;
+use zeus_core::agent::{AgentProfile, generate_token};
 use zeus_core::persisted::{PersistedFile, ensure_data_dir, file_path};
 use zeus_core::write_private_atomic;
 
@@ -91,7 +91,6 @@ impl ServerConfig {
 /// be the switch.
 pub struct ServerHandle {
    port: u16,
-   ctx: ZeusCtx,
    bridge: Arc<Mutex<Vec<BridgeCredential>>>,
    started_at: u64,
    version: String,
@@ -106,7 +105,6 @@ impl ServerHandle {
       let port = listener.local_addr()?.port();
       let started_at = now_secs();
       let version = config.ops.app_info().version;
-      let ctx = config.ctx.clone();
       let credentials = bridge_tokens_for(&config.ctx);
       let tokens = token_map(&credentials);
       let bridge = Arc::new(Mutex::new(credentials));
@@ -153,7 +151,6 @@ impl ServerHandle {
 
       Ok(Self {
          port,
-         ctx,
          bridge,
          started_at,
          version,
@@ -167,29 +164,25 @@ impl ServerHandle {
       self.port
    }
 
-   /// Rebuild the per-run bridge credentials from the live profile store and rewrite the session card.
+   /// Rebuild the per-run bridge credentials from the profiles the caller hands it and rewrite the
+   /// session card.
    ///
-   /// Existing credentials are kept, so opening the Agents page or adding a profile does not rotate the
-   /// tokens of bridges that are already running; only a new profile, a deleted one, or a profile that
-   /// was switched off changes the card. The card is rewritten on every call because a failed write is
-   /// retried here rather than waiting for another profile edit; the file is tiny and owner-only.
-   pub fn refresh_bridge_tokens(&self) -> Result<(), String> {
+   /// The caller passes the profiles rather than this handle reading them: the GUI draws the Agents
+   /// page while holding the context write lock, and re-entering that lock here would deadlock the
+   /// frame. Existing credentials are kept, so opening the Agents page or adding a profile does not
+   /// rotate the tokens of bridges that are already running; only a new profile, a deleted one, or a
+   /// profile that was switched off changes the card. The card is rewritten on every call because a
+   /// failed write is retried here rather than waiting for another profile edit; the file is tiny and
+   /// owner-only.
+   pub fn refresh_bridge_tokens(&self, profiles: &[AgentProfile]) -> Result<(), String> {
       if self.stopping.load(Ordering::SeqCst) {
          return Ok(());
       }
 
-      let profiles: Vec<_> = self
-         .ctx
-         .agent_profiles()
-         .profiles()
-         .into_iter()
-         .filter(|profile| profile.enabled)
-         .collect();
-
       let mut credentials = self.bridge.lock().unwrap_or_else(|error| error.into_inner());
       let mut next = Vec::with_capacity(profiles.len());
 
-      for profile in profiles {
+      for profile in profiles.iter().filter(|profile| profile.enabled) {
          if let Some(existing) =
             credentials.iter().find(|credential| credential.profile == profile.id)
          {
@@ -199,7 +192,7 @@ impl ServerHandle {
 
          let (token, hash) = generate_token();
          next.push(BridgeCredential {
-            profile: profile.id,
+            profile: profile.id.clone(),
             hash,
             token: token.as_str().to_owned(),
          });
@@ -295,14 +288,13 @@ impl Server {
    fn welcome(&self, header: Option<&str>) -> Result<Caller, Rejection> {
       let now = now_secs();
 
+      // Read the store before taking the bridge lock. The GUI holds the context write lock while it
+      // draws the Agents page and then takes the bridge lock to refresh the card; taking the bridge
+      // first and then waiting for the context here would close a cycle between the two locks.
+      let store = self.ctx.agent_profiles();
       let bridge = self.bridge.lock().unwrap_or_else(|error| error.into_inner());
-      let caller = authenticate(
-         &self.ctx.agent_profiles(),
-         bridge.as_slice(),
-         header,
-         now,
-      )
-      .map_err(|error| refuse(Refusal::Anonymous(error)))?;
+      let caller = authenticate(&store, bridge.as_slice(), header, now)
+         .map_err(|error| refuse(Refusal::Anonymous(error)))?;
       drop(bridge);
 
       self

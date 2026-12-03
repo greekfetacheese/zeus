@@ -74,7 +74,14 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
    // Switching the profile off removes its bridge token; switching it back on mints a fresh one,
    // never the token that was already on disk.
    assert!(check.agent_profiles().set_enabled(&profile.id, false));
-   server.refresh_bridge_tokens().expect("the card is rewritten");
+
+   // The Agents page refreshes the card while the GUI holds the context write lock. The refresh must
+   // take the profiles it is handed, not re-enter that lock, or the frame deadlocks.
+   let profiles = check.agent_profiles().profiles();
+
+   check
+      .write(|_| server.refresh_bridge_tokens(&profiles))
+      .expect("the card is rewritten");
 
    assert!(
       read_card(&path)
@@ -85,7 +92,12 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
    );
 
    assert!(check.agent_profiles().set_enabled(&profile.id, true));
-   server.refresh_bridge_tokens().expect("the card is rewritten");
+
+   let profiles = check.agent_profiles().profiles();
+
+   check
+      .write(|_| server.refresh_bridge_tokens(&profiles))
+      .expect("the card is rewritten");
 
    let second = read_card(&path)
       .pointer(&format!("/tokens/{}", profile.id))
