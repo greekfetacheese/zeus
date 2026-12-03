@@ -16,7 +16,7 @@ use eframe::{
 use egui_elements::{ChipRole, Toast};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct ZeusApp {
    pub style_has_been_set: bool,
@@ -37,6 +37,13 @@ pub struct ZeusApp {
    /// True while the root window is hidden in the tray.
    hidden_to_tray: bool,
 }
+
+/// How often the running app flushes the agent audit ring to disk.
+///
+/// The ring used to reach the file only on a graceful shutdown, so a crash during the runaway loop it
+/// exists to expose took every entry with it, denials included. A save writes only the rows the file
+/// lacks, so a periodic flush costs the new entries rather than the whole log.
+const AGENT_AUDIT_FLUSH: Duration = Duration::from_secs(30);
 
 impl ZeusApp {
    pub fn new(cc: &CreationContext) -> Self {
@@ -225,6 +232,39 @@ impl ZeusApp {
             gui.announce("Agent server stopped.".to_owned());
             gui.request_repaint();
          });
+      }
+   }
+
+   /// Persist the agent audit ring, at most once every [`AGENT_AUDIT_FLUSH`], when it has something new.
+   ///
+   /// An autonomous action's only trace is that ring, and it reached disk only on a graceful shutdown: a
+   /// crash during the very loop it exists to expose left nothing behind. The flush is skipped while the
+   /// vault is locked, and a failed write waits for the next interval rather than retrying tighter.
+   fn flush_agent_audit(&self) {
+      if !self.ctx.vault_unlocked() || self.ctx.ensure_unlocked().is_err() {
+         return;
+      }
+
+      let audit = self.ctx.agent_audit();
+      if !audit.dirty() {
+         return;
+      }
+
+      let due = SHARED_GUI.read(|gui| {
+         gui.last_agent_audit_flush
+            .is_none_or(|last| last.elapsed() >= AGENT_AUDIT_FLUSH)
+      });
+
+      if !due {
+         return;
+      }
+
+      // Measured from the attempt, not the success: a store that refused once must not be retried on
+      // every frame until the next interval.
+      SHARED_GUI.write(|gui| gui.last_agent_audit_flush = Some(Instant::now()));
+
+      if let Err(e) = self.ctx.save_agent_audit() {
+         tracing::error!("Failed to save the agent audit log: {:?}", e);
       }
    }
 
@@ -436,6 +476,7 @@ impl eframe::App for ZeusApp {
    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
       self.handle_tray(ctx);
       self.reconcile_agent_server();
+      self.flush_agent_audit();
 
       // A dapp prompt raised the window from a worker thread (`GUI::bring_to_front`).
       // It already queued the viewport commands; here we only clear the hidden-in-tray

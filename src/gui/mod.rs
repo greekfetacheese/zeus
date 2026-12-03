@@ -17,7 +17,7 @@ use crate::gui::appearance::{AppearanceSettings, load_theme_kind};
 use egui_elements::{Announcer, editor::ThemeEditor, theme::*};
 use lazy_static::lazy_static;
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use crate::gui::ui::{
    AccountPanel, ApprovalsUi, ConfirmWindow, LoadingWindow, LockScreen, MsgWindow, Notification,
@@ -160,6 +160,11 @@ pub struct GUI {
    /// The agent endpoint while it runs. The handle owns the listener, so dropping it is the
    /// stop: the accept loop is aborted and `mcp.json` goes with it.
    pub agent_server: Option<zeus_mcp::ServerHandle>,
+   /// When the running app last flushed the agent audit ring to disk, if it ever has.
+   ///
+   /// `None` is the first entry's answer: the ring is written on the next frame rather than a whole
+   /// interval later, and later flushes are no closer together than that.
+   pub last_agent_audit_flush: Option<Instant>,
    pub tx_history: TxHistory,
    pub data_inspection: bool,
    pub confirm_window: ConfirmWindow,
@@ -393,6 +398,7 @@ impl GUI {
          loading_window,
          settings,
          agent_server: None,
+         last_agent_audit_flush: None,
          tx_history,
          data_inspection: false,
          confirm_window,

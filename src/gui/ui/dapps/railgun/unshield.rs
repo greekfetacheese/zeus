@@ -479,7 +479,8 @@ async fn unshield_via_paymaster(
    let fee_token = if is_pimlico_bundler {
       fee_token
    } else {
-      fee_token_selection(chain.id(), from).await?
+      // An agent has nobody at the picker: it gets the shorter wait.
+      fee_token_selection(chain.id(), from, env.authority.is_some()).await?
    };
 
    let fee_asset = AssetId::Erc20(fee_token.address);
@@ -872,7 +873,7 @@ async fn unshield_via_paymaster(
    };
 
    // Sponsored: the priority fee is irrelevant, the paymaster pays it.
-   confirm_tx(ctx.clone(), true, chain, &tx_analysis, &tx_opt).await?;
+   let confirmed = confirm_tx(ctx.clone(), true, chain, &tx_analysis, &tx_opt).await?;
 
    SHARED_GUI.write(|gui| {
       gui.loading_window.open("Submitting unshield via bundler…");
@@ -994,6 +995,11 @@ async fn unshield_via_paymaster(
    let policy = RecordPolicy {
       priority_fee: NumericValue::default(),
       diffs: Some((balance_diff, approval_diff)),
+      // The record below is a new analysis, decoded from the receipt, so the confirmation's reading of
+      // this simulation against the unshield's promise and the display it resolved have to travel here
+      // with it: without them the record of a reviewed action says nothing reviewed it.
+      review: confirmed.review,
+      confirm_clear: confirmed.clear_display,
       // An unshield confirms through `confirm_tx` rather than `send_transaction`, so the profile that
       // authorised it is not stamped for it: the record would name the transaction and not the agent that
       // asked for it, which is exactly what the history is read for.
@@ -1015,7 +1021,28 @@ async fn unshield_via_paymaster(
    Ok(outcome.tx_rich)
 }
 
-async fn fee_token_selection(chain: u64, from: Address) -> Result<ERC20Token, anyhow::Error> {
+/// How long a person at the fee-token picker may take before the unshield gives up.
+///
+/// The picker is theirs to answer, but the flow holds the wallet's action lock for its whole run: an
+/// unanswered window cannot be allowed to keep every later action on that wallet refused, so the wait
+/// has a deadline that frees the picker and the wallet.
+const FEE_TOKEN_WAIT: Duration = Duration::from_secs(120);
+
+/// How long an agent's unshield waits for a fee token.
+///
+/// An agent is not at the window and cannot answer it, so it waits far less than a person before the
+/// refusal says the unshield did not run.
+const AGENT_FEE_TOKEN_WAIT: Duration = Duration::from_secs(10);
+
+/// Ask for the token that pays the paymaster fee, and wait no longer than the caller's patience.
+///
+/// `agent` is true when one asked: the window still opens, because a person watching may legitimately
+/// choose the token, but the shorter wait applies to a caller with nobody at it.
+async fn fee_token_selection(
+   chain: u64,
+   from: Address,
+   agent: bool,
+) -> Result<ERC20Token, anyhow::Error> {
    // Open fee-token picker with only currently Railgun-supported fee tokens.
    SHARED_GUI.write(|gui| {
       gui.loading_window.reset();
@@ -1036,7 +1063,15 @@ async fn fee_token_selection(chain: u64, from: Address) -> Result<ERC20Token, an
       sleep(Duration::from_millis(20)).await;
    }
 
-   // Wait for selection or cancel (window closed).
+   // Wait for selection or cancel (window closed), but never forever: this flow holds the wallet's
+   // action lock, so a picker nobody answers would leave every later action on the wallet refused BUSY.
+   let wait = if agent {
+      AGENT_FEE_TOKEN_WAIT
+   } else {
+      FEE_TOKEN_WAIT
+   };
+   let selection_deadline = Instant::now() + wait;
+
    let selected_currency = loop {
       sleep(Duration::from_millis(50)).await;
 
@@ -1056,6 +1091,15 @@ async fn fee_token_selection(chain: u64, from: Address) -> Result<ERC20Token, an
             gui.token_selection.reset();
          });
          break currency;
+      }
+
+      if Instant::now() > selection_deadline {
+         SHARED_GUI.write(|gui| {
+            gui.token_selection.reset();
+         });
+         return Err(anyhow!(
+            "No fee token was chosen before the wait ended, so the unshield did not run"
+         ));
       }
    };
 

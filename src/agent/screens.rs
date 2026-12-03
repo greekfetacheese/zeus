@@ -474,6 +474,7 @@ fn apply_keyboard(bindings: &mut KeyBindings, value: &Value) -> Result<Applied, 
 
    let mut next = bindings.clone();
    let mut changed: Vec<&'static str> = Vec::new();
+   let mut named: Vec<Action> = Vec::new();
 
    for entry in patch.bindings.unwrap_or_default() {
       let action = Action::from_name(&entry.action).ok_or_else(|| {
@@ -483,6 +484,14 @@ fn apply_keyboard(bindings: &mut KeyBindings, value: &Value) -> Result<Applied, 
          ))
       })?;
 
+      if named.contains(&action) {
+         return Err(SettingsError::invalid(format!(
+            "{} is named twice, so the patch does not say which binding wins",
+            action.name()
+         )));
+      }
+      named.push(action);
+
       let binding = Binding::from_parts(&entry.key, &entry.chord).ok_or_else(|| {
          SettingsError::invalid(format!(
             "{} with {} is not a chord this build can hold: pass a key name the saved file uses (K,              F6, Tab) and a chord name (plain, shift, alt, ctrl, ctrl_shift, command, command_shift)",
@@ -490,7 +499,7 @@ fn apply_keyboard(bindings: &mut KeyBindings, value: &Value) -> Result<Applied, 
          ))
       })?;
 
-      if bindings.binding(action) == binding {
+      if next.binding(action) == binding {
          continue;
       }
 
@@ -586,6 +595,33 @@ mod tests {
          .expect("a patch the screen takes");
 
       assert_eq!(reset.changed, Vec::<&'static str>::new());
+   }
+
+   /// A patch that names one action twice does not say which binding wins, so it is refused rather
+   /// than left to land the second one.
+   #[test]
+   fn a_patch_naming_one_action_twice_is_refused() {
+      let mut bindings = KeyBindings::new();
+      let held = bindings.binding(crate::gui::ui::shortcuts::Action::NextRegion);
+
+      let error = apply_keyboard(
+         &mut bindings,
+         &json!({"bindings": [
+             {"action": "next_region", "key": "F7", "chord": "plain"},
+             {"action": "next_region", "key": "F6", "chord": "plain"},
+         ]}),
+      )
+      .expect_err("the action is named twice");
+
+      assert!(
+         error.to_string().contains("next_region is named twice"),
+         "{error}"
+      );
+      assert_eq!(
+         bindings.binding(crate::gui::ui::shortcuts::Action::NextRegion),
+         held,
+         "a refused patch changes nothing"
+      );
    }
 }
 
