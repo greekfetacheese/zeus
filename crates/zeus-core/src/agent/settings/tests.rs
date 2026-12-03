@@ -146,18 +146,49 @@ fn an_agent_may_shorten_the_auto_lock_but_never_lengthen_it() {
       ctx.read(|ctx| ctx.security.autolock),
       AutoLock::OneMinute
    );
+
+   // A readable file is no licence to lengthen either: an hour is longer than the minute in force.
+   let longer = security::check(&json!({"autolock": "one_hour"})).expect("a patch");
+   let error = security::apply(&ctx, longer).expect_err("an hour is longer than a minute");
+
+   assert!(
+      error.to_string().contains("never lengthen"),
+      "{error}"
+   );
+   assert_eq!(
+      ctx.read(|ctx| ctx.security.autolock),
+      AutoLock::OneMinute
+   );
 }
 
 #[test]
-fn choosing_an_auto_lock_clears_a_read_failure_the_way_the_page_does() {
+fn an_auto_lock_write_is_refused_while_security_data_did_not_read() {
    let ctx = context();
    ctx.write(|ctx| ctx.security.load_failed = true);
 
+   // The in-memory window is the default, not the value the file holds, so "one_hour" passing the
+   // lengthening check is exactly the case that used to seal it.
    let patch = security::check(&json!({"autolock": "one_hour"})).expect("a patch");
-   security::apply(&ctx, patch).expect("the patch applies");
+   let error = security::apply(&ctx, patch).expect_err("the file did not read");
 
-   assert!(!ctx.read(|ctx| ctx.security.load_failed));
-   assert!(ctx.read(|ctx| ctx.security.autolock_changed));
+   assert!(
+      matches!(error, SettingsError::Unread { .. }),
+      "{error}"
+   );
+   assert!(
+      error.to_string().contains("security.data could not be read"),
+      "{error}"
+   );
+   assert!(
+      error.to_string().contains("in Zeus"),
+      "the refusal says where the owner can fix it: {error}"
+   );
+   assert!(ctx.read(|ctx| ctx.security.load_failed));
+   assert_eq!(
+      ctx.read(|ctx| ctx.security.autolock),
+      AutoLock::OneHour
+   );
+   assert!(!ctx.read(|ctx| ctx.security.autolock_changed));
 }
 
 #[test]
@@ -261,6 +292,59 @@ fn a_second_contact_at_the_same_address_is_refused() {
       "{error}"
    );
    assert_eq!(ctx.contacts().len(), 1);
+}
+
+#[test]
+fn a_contact_named_in_another_case_is_refused() {
+   let ctx = context();
+   let alice = "0xabcdef0123456789abcdef0123456789abcdef01";
+   let bob = "0x1111111111111111111111111111111111111111";
+   let carol = "0x2222222222222222222222222222222222222222";
+
+   let add = contacts::check(&json!({
+      "add": [
+         {"name": "Alice", "address": alice},
+         {"name": "Bob", "address": bob},
+      ]
+   }))
+   .expect("a patch");
+   contacts::apply(&ctx, add).expect("the patch applies");
+
+   // A second label that differs only in case would leave a send to Alice picking between two rows.
+   let second =
+      contacts::check(&json!({"add": [{"name": "ALICE", "address": carol}]})).expect("a patch");
+   let error = contacts::apply(&ctx, second).expect_err("the name is taken");
+
+   assert!(
+      error.to_string().contains("a contact named Alice already exists"),
+      "the refusal names the contact that holds it: {error}"
+   );
+   assert_eq!(ctx.contacts().len(), 2);
+
+   let rename =
+      contacts::check(&json!({"rename": [{"address": bob, "name": "alice"}]})).expect("a patch");
+   let error = contacts::apply(&ctx, rename).expect_err("the name is taken");
+
+   assert!(
+      error.to_string().contains("already exists"),
+      "{error}"
+   );
+   assert!(
+      ctx.contacts().into_iter().any(|contact| contact.name == "Bob"),
+      "a refused rename leaves the contact as it was"
+   );
+
+   // A genuinely new name is still a rename.
+   let rename =
+      contacts::check(&json!({"rename": [{"address": bob, "name": "Robert"}]})).expect("a patch");
+   assert_eq!(
+      contacts::apply(&ctx, rename).expect("the patch applies").changed,
+      ["rename"]
+   );
+   assert!(
+      ctx.contacts().into_iter().any(|contact| contact.name == "Robert"),
+      "the new name landed"
+   );
 }
 
 #[test]

@@ -12,6 +12,7 @@
 
 use super::read;
 use crate::ZeusCtx;
+use crate::context::ClientKind;
 use serde_json::{Value, json};
 use std::fmt;
 use zeus_eth::alloy_primitives::Address;
@@ -77,6 +78,48 @@ pub async fn resolve(
             "chain {chain} has no usable endpoint, so nothing was read: {error}"
          ))
       }
+   })
+}
+
+/// The token one address names on one chain, read from the chain **without** filing it in the app's list.
+///
+/// [`resolve`] answers a caller that may add a token: it hands the address to `ZeusCtx::get_token`, which
+/// files every contract it reads in the list every wallet's picker draws. A read tool may describe a token,
+/// but adding one is `settings.currencies.write`, so this is the same lookup with the filing step left out:
+/// a token the list already carries is answered from it, and one it does not is read and returned, never
+/// stored.
+pub async fn resolve_for_read(
+   ctx: &ZeusCtx,
+   chain: u64,
+   address: Address,
+) -> Result<ERC20Token, TokenError> {
+   if ChainId::new(chain).is_err() {
+      return Err(TokenError::Refused(format!(
+         "chain {chain} is not one Zeus supports"
+      )));
+   }
+
+   if let Some(token) = ctx.read(|ctx| ctx.currency_db.get_erc20_token(chain, address)) {
+      return Ok(token);
+   }
+
+   let manager = ctx.get_client_manager();
+
+   let Some(rpc) = manager.get_best_rpc(chain) else {
+      return Err(TokenError::Network(format!(
+         "chain {chain} has no usable endpoint, so nothing was read"
+      )));
+   };
+
+   let client = manager
+      .client_for(&rpc, ClientKind::Short)
+      .await
+      .map_err(|error| TokenError::Network(error.to_string()))?;
+
+   ERC20Token::new(client, address, chain).await.map_err(|error| {
+      TokenError::Refused(format!(
+         "chain {chain} could not describe {address:#x} as an ERC-20 token: {error}"
+      ))
    })
 }
 

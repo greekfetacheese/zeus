@@ -216,14 +216,17 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
    });
 
    // A prover that was already built keeps its own copy of the download opt-in, and it is the one that
-   // decides whether a missing circuit may be fetched.
-   let allow = ctx.read(|ctx| ctx.railgun_config.allow_circuit_download());
+   // decides whether a missing circuit may be fetched: only a patch that named the field touches them,
+   // so an empty patch cannot move runtime state behind a "changed: []" answer.
+   if patch.allow_circuit_download.is_some() {
+      let allow = ctx.read(|ctx| ctx.railgun_config.allow_circuit_download());
 
-   ctx.read(|ctx| {
-      for provider in ctx.railgun_provider.values() {
-         provider.prover().set_allow_download(allow);
-      }
-   });
+      ctx.read(|ctx| {
+         for provider in ctx.railgun_provider.values() {
+            provider.prover().set_allow_download(allow);
+         }
+      });
+   }
 
    Ok(Applied { changed })
 }

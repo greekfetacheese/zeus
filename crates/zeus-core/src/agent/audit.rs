@@ -6,8 +6,9 @@
 //! rows the file does not have yet and drops the ones the ring has forgotten.
 //!
 //! The ring is the live copy and the database is its persistence. An action records in memory and
-//! touches no file, and the app writes the ring once, when it shuts down -- a log that also rewrote
-//! itself on every attempt is a log that writes megabytes as it grows.
+//! touches no file; the app flushes the ring on a timer while it runs and once more on shutdown, and a
+//! save writes only what the file lacks -- a log that rewrote itself on every attempt would write
+//! megabytes as it grows.
 //!
 //! It is deliberately not the app's log. tracing is redacted for user-identifying data in release builds,
 //! and what an agent asked for is exactly that data, so the two never share a channel.
@@ -188,6 +189,9 @@ struct AgentAudit {
    /// Why a save would replace bytes that did not read. Never persisted: it describes this process's read
    /// of the file, and the next successful load clears it.
    unreadable: Option<String>,
+   /// Set by a record and cleared by a successful save, so the app can flush the ring on a timer instead
+   /// of rewriting it every frame. Never persisted: it describes what this process has not written yet.
+   dirty: bool,
 }
 
 impl AgentAudit {
@@ -296,15 +300,16 @@ impl AgentAuditLog {
          entries,
          first_seq: meta.first + dropped as u64,
          unreadable: None,
+         dirty: false,
       }))
    }
 
    /// Write the ring into `data/agent_audit.data`, adding what the file lacks and dropping what the ring
    /// has forgotten.
    ///
-   /// This is the only write: the app calls it once, on shutdown, so a log of every attempt costs one
-   /// database write per session rather than one per attempt. An empty ring writes nothing, so an install
-   /// that never ran an agent has no file at all.
+   /// This is the only write: the app flushes it on a timer while it runs and once more on shutdown, and a
+   /// save carries only the rows the file lacks, so a log of every attempt does not mean a database write per
+   /// attempt. An empty ring writes nothing, so an install that never ran an agent has no file at all.
    ///
    /// Refuses while the file could not be read, for the same reason the profile store does: what is in
    /// memory would then be an empty log, and writing it over the real one would erase the history.
@@ -435,7 +440,10 @@ impl AgentAuditLog {
             .map_err(|e| anyhow!("agent audit insert meta: {e}"))?;
       }
 
-      txn.commit().map_err(|e| anyhow!("agent audit commit: {e}"))
+      txn.commit().map_err(|e| anyhow!("agent audit commit: {e}"))?;
+      self.write(|audit| audit.dirty = false);
+
+      Ok(())
    }
 
    /// Record that the file on disk did not read, so no save may replace it.
@@ -448,6 +456,14 @@ impl AgentAuditLog {
       self.read(|audit| audit.unreadable.clone())
    }
 
+   /// Whether the ring has entries the file does not have yet.
+   ///
+   /// Set by [`Self::record`] and cleared by a successful save, so the app can flush on a timer without
+   /// rewriting a ring nothing changed.
+   pub fn dirty(&self) -> bool {
+      self.read(|audit| audit.dirty)
+   }
+
    /// Replace the contents in place after a load, so clones of this handle see the new ones.
    pub fn replace_from(&self, other: &AgentAuditLog) {
       other.read(|source| {
@@ -457,10 +473,12 @@ impl AgentAuditLog {
 
    /// Append one entry, dropping the oldest when the ring is full.
    ///
-   /// Nothing is written to disk here: the app persists the ring once, on shutdown, through [`Self::save`].
+   /// Nothing is written to disk here: [`Self::dirty`] marks that there is something to flush, and the app
+   /// persists the ring on a timer while it runs and once more on shutdown, through [`Self::save`].
    pub fn record(&self, entry: AuditEntry) {
       self.write(|audit| {
          audit.entries.push_back(entry);
+         audit.dirty = true;
          audit.trim();
       });
    }

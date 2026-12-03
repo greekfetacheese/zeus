@@ -383,9 +383,9 @@ impl ZeusCtx {
 
    /// Write `data/agent_audit.data` with the vault-held key.
    ///
-   /// The only writer: the app calls this once, when it shuts down, because a log that persisted on every
-   /// attempt would write the whole log each time. Refuses while the log's saves are blocked, so a failed
-   /// load never becomes a silent wipe.
+   /// The only writer: the app calls it on a timer while the ring is dirty and once more when it shuts
+   /// down. A save writes only the rows the file lacks, so a periodic flush does not rewrite the whole log.
+   /// Refuses while the log's saves are blocked, so a failed load never becomes a silent wipe.
    pub fn save_agent_audit(&self) -> Result<(), anyhow::Error> {
       let key = self.read_vault(|vault| vault.wallet_state_key())?;
       self.agent_audit().save(&key)

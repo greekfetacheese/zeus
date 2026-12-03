@@ -737,16 +737,20 @@ fn find_wallet(ctx: &ZeusContext, address: Address) -> Result<&WalletInfo, ReadE
    })
 }
 
-/// The grant on one wallet, if the profile has one that is switched on.
+/// The grant on one wallet, if the profile and the grant are both switched on.
+///
+/// The projection checks the profile's own switch here rather than trusting [`AgentProfile::allows`] to
+/// have run: a read may assume the policy already agreed, and this is where that assumption is upheld.
 fn wallet_grant(profile: &AgentProfile, address: Address) -> Result<&WalletGrant, ReadError> {
+   if !profile.enabled {
+      return Err(unknown_wallet(address));
+   }
+
    profile
       .wallets
       .get(&address)
       .filter(|grant| grant.enabled)
-      .ok_or_else(|| ReadError::NotFound {
-         what: "wallet",
-         id: hex(address),
-      })
+      .ok_or_else(|| unknown_wallet(address))
 }
 
 /// The grant on one wallet, if it also carries `capability`.
@@ -776,6 +780,9 @@ fn chains_or_all(chain: Option<u64>) -> Vec<u64> {
 ///
 /// Public because the flow that derives a wallet answers with the same row: a second shape for one
 /// wallet is the drift this module exists to prevent.
+///
+/// `zk_address` is on every row because it is the public address a shield is addressed to, and it is
+/// already in the calldata of every shield. Hiding it would make a grant that may only shield unusable.
 pub fn wallet_row(wallet: &WalletInfo) -> Value {
    let address = hex(wallet.address);
 

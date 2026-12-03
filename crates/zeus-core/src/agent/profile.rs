@@ -368,7 +368,8 @@ pub enum NftScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivacyBadge {
-   /// The agent's provider sees something that is not public.
+   /// The agent's provider sees something that is not public. Each badged capability names what that
+   /// is; a value the chain already publishes, such as an address in a shield's calldata, is not it.
    Reveals,
    /// Acting on it links private funds to the public wallet.
    BreaksAnonymity,
@@ -451,6 +452,9 @@ pub const CAPABILITIES: &[Capability] = &[
    wallet("wallet.read.portfolio", RiskTier::Read),
    wallet("wallet.read.history", RiskTier::Read),
    wallet("wallet.read.approvals", RiskTier::Read),
+   // The private side of Railgun: holdings, note activity and history. The wallet's public `0zk`
+   // address is not part of that — a shield is addressed to it and every shield's calldata carries it —
+   // so it is listed on every wallet row rather than gated behind this.
    badged(
       wallet("wallet.read.private", RiskTier::Read),
       PrivacyBadge::Reveals,

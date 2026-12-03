@@ -5,6 +5,10 @@
 //! lives in the writer rather than in a note telling callers to be careful. Credentials, the KDF
 //! parameters, privacy mode and the per-endpoint MEV preference are out of reach, each for a reason the
 //! refusal states.
+//!
+//! A `security.data` that is there and did not read puts the default in force, and the writer refuses
+//! over it: sealing that default back would replace the window the owner picked for good. Only an
+//! explicit choice in Zeus clears the failure, and that choice is the page's to make, not an agent's.
 
 use super::{Applied, Closed, SettingsError, SettingsScreen, deserialize, refuse_closed};
 use crate::ZeusCtx;
@@ -117,14 +121,22 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
       return Ok(Applied::none());
    };
 
+   // The value in memory is not the owner's choice: the file is there and did not read, so what is in
+   // force is the default. Writing over it would seal that default onto the disk, and comparing against
+   // it would be comparing against nothing. Only the owner's own pick in Zeus clears the failure.
+   if ctx.read(|ctx| ctx.security.load_failed) {
+      return Err(SettingsError::Unread {
+         file: "security.data",
+      });
+   }
+
    let next = choice.to_auto_lock();
    let current = ctx.read(|ctx| ctx.security.autolock);
 
    if rank(next) > rank(current) {
-      return Err(SettingsError::invalid(format!(
-         "the auto-lock is {} now; an agent may shorten it, never lengthen it",
-         current.label()
-      )));
+      return Err(SettingsError::invalid(
+         "an agent may shorten the auto-lock window, never lengthen it",
+      ));
    }
 
    // Naming the window that is already in force is not a change, and saying otherwise would announce a
@@ -138,9 +150,6 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
       ctx.security.autolock = next;
       // An explicit choice: stop the page's "auto-lock is not configured" nudge.
       ctx.security.autolock_changed = true;
-      // And it supersedes a file that did not read, the same way a choice on the page does — clearing
-      // this is what lets the save touch that file instead of refusing over it forever.
-      ctx.security.load_failed = false;
    });
 
    Ok(Applied {

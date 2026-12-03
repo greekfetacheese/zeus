@@ -7,7 +7,8 @@
 //!
 //! Addresses are matched by what they *parse* to, not by the text: the app has always stored whatever
 //! spelling a contact arrived with, so `0xAbC…` and `0xabc…` are the same contact here and nowhere
-//! else.
+//! else. Names are trimmed and compared without case, because the store compares them as text: `Alice`
+//! and `alice` are two labels to it, and a second one is a name that resolves to the wrong recipient.
 
 use super::{Applied, Closed, SettingsError, SettingsScreen, deserialize, refuse_closed};
 use crate::ZeusCtx;
@@ -152,6 +153,14 @@ pub(super) fn apply(ctx: &ZeusCtx, patch: Patch) -> Result<Applied, SettingsErro
          continue;
       }
 
+      // A label that differs from another contact's only in case would resolve to the wrong recipient,
+      // and the store's exact comparison would let it through.
+      if let Some(existing) = taken(ctx, &name, Some(stored.as_str())) {
+         return Err(SettingsError::invalid(format!(
+            "a contact named {existing} already exists"
+         )));
+      }
+
       ctx.rename_contact(&stored, name)
          .map_err(|error| SettingsError::invalid(error.to_string()))?;
       note(&mut changed, "rename");
@@ -194,15 +203,16 @@ fn stored(ctx: &ZeusCtx, text: &str) -> Result<String, SettingsError> {
 /// Refuse an addition the store would refuse, with the field named before anything is written.
 ///
 /// The store compares addresses as text, and a contact can be stored with any spelling, so the check
-/// here parses both sides: a second row for the same address would otherwise slip past it.
+/// here parses both sides: a second row for the same address would otherwise slip past it. The name
+/// goes through `taken`, which folds the case the store would keep apart.
 fn ensure_new(ctx: &ZeusCtx, address: Address, name: &str) -> Result<(), SettingsError> {
-   for contact in ctx.contacts() {
-      if contact.name == name {
-         return Err(SettingsError::invalid(format!(
-            "a contact named {name} already exists"
-         )));
-      }
+   if let Some(existing) = taken(ctx, name, None) {
+      return Err(SettingsError::invalid(format!(
+         "a contact named {existing} already exists"
+      )));
+   }
 
+   for contact in ctx.contacts() {
       if Address::from_str(&contact.evm_address).is_ok_and(|stored| stored == address) {
          return Err(SettingsError::invalid(format!(
             "a contact at {address:#x} already exists"
@@ -211,6 +221,20 @@ fn ensure_new(ctx: &ZeusCtx, address: Address, name: &str) -> Result<(), Setting
    }
 
    Ok(())
+}
+
+/// The stored spelling of a contact the patch would give a second one, ignoring case.
+///
+/// `filed` is the address a rename is already filed under, whose own label is not a clash. The store
+/// compares names as text, so this is the gate that keeps `Alice` from gaining an `alice`.
+fn taken(ctx: &ZeusCtx, name: &str, filed: Option<&str>) -> Option<String> {
+   ctx.contacts()
+      .into_iter()
+      .find(|contact| {
+         contact.name.trim().eq_ignore_ascii_case(name)
+            && filed != Some(contact.evm_address.as_str())
+      })
+      .map(|contact| contact.name)
 }
 
 /// Name a field once, however many entries of it the patch carried.

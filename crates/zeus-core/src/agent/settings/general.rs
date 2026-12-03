@@ -6,8 +6,9 @@
 //! a caller is told why rather than left to infer it from a field the schema marks read-only.
 //!
 //! `desktop_integration` is the other shape: a flag here, and an entry installed outside Zeus's data
-//! folder. This patch writes the flag, and the entry is the binary's — `settings_set` reaches the
-//! installer through the port **before** the write runs, so the file never says "on" with no menu entry
+//! folder. `settings_set` validates the patch through `check` first and reaches the installer through
+//! the port after that, so a write this screen would refuse never touches the application menu — and
+//! the entry is in place before the flag is stored, so the file never says "on" with no menu entry
 //! beside it while an agent, rather than the page, is the one that asked.
 
 use super::{Applied, Closed, SettingsError, SettingsScreen, deserialize, refuse_closed};
