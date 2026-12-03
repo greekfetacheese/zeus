@@ -15,7 +15,7 @@ use super::profile::{
    capability,
 };
 use crate::platform::TimeStamp;
-use crate::tx::review::review;
+use crate::tx::review::{measured_out, review};
 use crate::tx::{TransactionAnalysis, TxPromise};
 use crate::{ZeusContext, ZeusCtx};
 use std::fmt;
@@ -454,7 +454,7 @@ fn review_denial(
 
    if let Some(bps) = review.shortfall_bps
       && bps > profile.max_transfer_shortfall_bps
-      && let Some(measured) = analysis.measured_out.clone()
+      && let Some(measured) = measured_out(promise, analysis)
    {
       return Some(Denial::OutputShortfall(Box::new(Shortfall {
          bps,

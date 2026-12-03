@@ -61,9 +61,9 @@ pub fn review(
    let output = promise.output_currency();
    let expected = promise.expected_out();
 
-   // What arrived. The flow's own measurement wins; otherwise the analysis' diff for the currency, which is
-   // what every flow that goes through `analyse` already carries.
-   let measured = analysis.measured_out.clone().or_else(|| diff_of(analysis, output));
+   // What arrived. See [`measured_out`]: the gate asks the same function, so the amount it refuses on is
+   // the one this review refused on.
+   let measured = measured_out(promise, analysis);
 
    let Some(measured) = measured else {
       // Nothing measured: say so instead of reviewing a zero.
@@ -178,6 +178,19 @@ fn clamp_bps(value: f64) -> u16 {
    }
 
    value.clamp(0.0, f64::from(u16::MAX)) as u16
+}
+
+/// The amount the review measured as arriving, in the promise's own units.
+///
+/// The flow's own measurement wins; otherwise the analysis' diff for the output currency, which is what
+/// every flow that goes through `analyse` already carries. The gate asks this rather than reading
+/// `measured_out` itself: the diff fallback is the whole point of the promise for a flow that states one
+/// without measuring, and a refusal that re-demanded the field would authorise exactly that flow.
+pub fn measured_out(promise: &TxPromise, analysis: &TransactionAnalysis) -> Option<NumericValue> {
+   analysis
+      .measured_out
+      .clone()
+      .or_else(|| diff_of(analysis, promise.output_currency()))
 }
 
 /// The analysis' own change for a currency, when the flow did not measure it itself.

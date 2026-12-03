@@ -1508,6 +1508,50 @@ fn an_autonomous_send_that_arrives_short_is_refused_and_the_ceiling_is_the_last_
    assert!(sentence.contains("3.00%"), "{sentence}");
 }
 
+/// A flow that states a promise but reports only the diff is still held to its ceiling.
+///
+/// The review falls back to the analysis' own diff for the output currency, which is the only reading a
+/// flow that does not measure gets. The gate has to refuse on that reading: one that re-demanded the flow's
+/// own measurement would authorise exactly the flow the fallback exists for.
+#[test]
+fn a_shortfall_read_from_the_diff_is_still_refused() {
+   let mut autonomous = sample_profile();
+   autonomous.mode = ProfileMode::Authorized;
+
+   // 1 970 arrive where 2 000 were promised: 1.5%, past the default 1% ceiling. The dollar reading is a
+   // gain, so nothing but the shortfall can refuse this trade.
+   let mut analysis = simulated(alice(), 1);
+   analysis.balance_diff.tokens.push(
+      BalanceChange::from_wei(
+         Currency::from(usdc()),
+         NumericValue::default(),
+         U256::ZERO,
+         U256::from(1_970_000_000u64),
+      )
+      .expect("a balance that moved"),
+   );
+
+   let promise = TxPromise::Swap {
+      input: Amount::new(Currency::native(1), NumericValue::from_f64(1.0)),
+      output: Currency::from(usdc()),
+      expected_out: NumericValue::from_f64(2_000.0),
+      floor: NumericValue::from_f64(1_990.0),
+   };
+
+   let Decision::Denied(denial) = authorise(&priced(), &autonomous, &analysis, Some(&promise))
+   else {
+      panic!("a shortfall the diff measured must not reach the broadcast")
+   };
+   assert_eq!(denial.code(), "OUTPUT_SHORTFALL");
+
+   let Denial::OutputShortfall(shortfall) = &denial else {
+      panic!("the refusal carries the amount the diff measured")
+   };
+   assert_eq!(shortfall.bps, 150);
+   assert_eq!(shortfall.measured.f64(), 1_970.0);
+   assert_eq!(shortfall.expected.f64(), 2_000.0);
+}
+
 #[test]
 fn an_output_no_one_can_price_is_refused_while_the_grant_asks_for_a_priced_trade() {
    let profile = sample_profile();

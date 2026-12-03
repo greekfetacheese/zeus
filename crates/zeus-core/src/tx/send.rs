@@ -911,6 +911,21 @@ pub async fn send_transaction(
 
    price_analysis(&ctx, chain, &mut tx_analysis).await;
 
+   // The grant below is decided on this analysis, while the envelope is built from the request. A caller
+   // that simulated one call and asked for another would broadcast what the grant never saw — and the
+   // record would describe the benign one. Nothing else compares the two, so the one place that holds both
+   // asserts they are the same call before a person is asked and long before anything is signed.
+   if tx_analysis.chain != chain.id()
+      || tx_analysis.sender != from
+      || tx_analysis.interact_to != interact_to
+      || tx_analysis.value != value
+      || tx_analysis.call_data != call_data
+   {
+      return Err(anyhow!(
+         "the simulated call does not match the transaction it would authorise"
+      ));
+   }
+
    // The endpoint this send goes out through is settled before the confirmation, not after it: a lookup
    // that runs afterwards is a lookup nobody is watching, and it must never sit between an approval and
    // its broadcast. It also cannot prompt any more, so there is nothing left for it to interrupt.

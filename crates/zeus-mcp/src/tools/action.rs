@@ -36,6 +36,18 @@ struct Entry {
    outcome: watch::Receiver<Option<Outcome>>,
 }
 
+/// What a call with an `action_id` found under the lock: an action already running, or its own claim on a
+/// new one. The claim inserts the entry, so it has to be made in the scope that looked for one.
+enum Claim {
+   /// The action is already registered; this caller waits for the answer it is still producing.
+   Replay(watch::Receiver<Option<Outcome>>),
+   /// This caller registered the action: it starts the body, and the answer goes to every waiter.
+   First(
+      watch::Sender<Option<Outcome>>,
+      watch::Receiver<Option<Outcome>>,
+   ),
+}
+
 /// The actions this server has run, keyed by the credential, the tool and the id.
 ///
 /// The tool is part of the key because an id belongs to the action it names: a harness that numbers its
@@ -70,14 +82,21 @@ where
       tool.to_owned(),
       id.to_owned(),
    );
-   let fingerprint = fingerprint(arguments);
+   let wanted = fingerprint(arguments);
 
-   let replay = {
+   // One lock scope decides and claims. The entry has to read "running" before the guard is released, or
+   // two callers that arrive together both find nothing and both start the action — the one duplicate
+   // send this file exists to prevent, and a window the previous re-acquire left open.
+   let claim = {
       let mut actions = ACTIONS.lock().unwrap();
       actions.retain(|_, entry| entry.started.elapsed() < KEEP);
 
-      match actions.get(&key) {
-         Some(entry) if entry.fingerprint != fingerprint => {
+      let stored = actions
+         .get(&key)
+         .map(|entry| (entry.fingerprint.clone(), entry.outcome.clone()));
+
+      match stored {
+         Some((fingerprint, _)) if fingerprint != wanted => {
             return Err(ToolError::validation(format!(
                "action_id {id} was already used for a different request"
             ))
@@ -85,27 +104,29 @@ where
                "Use a new id for a new action, or repeat the arguments of the one it was used for.",
             ));
          }
-         Some(entry) => Some(entry.outcome.clone()),
-         None => None,
+         Some((_, outcome)) => Claim::Replay(outcome),
+         None => {
+            let (sender, receiver) = watch::channel(None);
+
+            actions.insert(
+               key.clone(),
+               Entry {
+                  fingerprint: wanted,
+                  started: Instant::now(),
+                  outcome: receiver.clone(),
+               },
+            );
+
+            Claim::First(sender, receiver)
+         }
       }
    };
 
-   let replayed = replay.is_some();
+   let replayed = matches!(&claim, Claim::Replay(_));
 
-   let outcome = match replay {
-      Some(outcome) => wait(outcome).await?,
-      None => {
-         let (sender, receiver) = watch::channel(None);
-
-         ACTIONS.lock().unwrap().insert(
-            key.clone(),
-            Entry {
-               fingerprint,
-               started: Instant::now(),
-               outcome: receiver.clone(),
-            },
-         );
-
+   let outcome = match claim {
+      Claim::Replay(outcome) => wait(outcome).await?,
+      Claim::First(sender, receiver) => {
          // Detached on purpose: the request reads the answer, it does not drive the action.
          tokio::spawn(async move {
             let outcome = body.await;

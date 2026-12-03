@@ -17,8 +17,9 @@ pub const LIST: ToolSpec = ToolSpec {
    name: "networks_list",
    title: "Networks",
    description: "Every supported chain with its name, whether it is disabled, whether a working \
-      endpoint is available, and the endpoints themselves with their health. An endpoint URL is \
-      infrastructure the user configured; it is not a wallet secret.",
+      endpoint is available, and the endpoints themselves with their health. An endpoint is named by \
+      its host only: the path and query usually carry the provider's key, so the grant never hands \
+      that over.",
    schema: r#"{"type": "object", "additionalProperties": false}"#,
    annotations: Annotations::READ,
    capability: Some("settings.networks.read"),

@@ -178,7 +178,7 @@ impl AgentsUi {
       ui.spacing_mut().item_spacing = vec2(theme.spacing.xs, theme.spacing.sm);
       ui.add_space(10.0);
 
-      self.status(ctx, server, theme, ui);
+      self.status(ctx, handle, server, theme, ui);
 
       ui.add_space(theme.spacing.md);
 
@@ -187,7 +187,7 @@ impl AgentsUi {
       // The delete question is the page's overlay, drawn over the list it was asked from and not
       // between its rows. It is beside the agent's own screens rather than inside one, so a dialog
       // stays up when the agent it names is the one whose screens are open behind it.
-      self.delete_dialog(ctx, theme, ui);
+      self.delete_dialog(ctx, handle, theme, ui);
 
       let Some(id) = self.selected.clone() else {
          return;
@@ -244,6 +244,7 @@ impl AgentsUi {
    fn status(
       &mut self,
       ctx: &mut ZeusContext,
+      handle: &ZeusCtx,
       server: &Option<ServerHandle>,
       theme: &Theme,
       ui: &mut Ui,
@@ -294,7 +295,7 @@ impl AgentsUi {
                      .label_align(Align::Center);
 
                if ui.add(stop).clicked() {
-                  self.notice = Some(server::disconnect_all(ctx));
+                  self.notice = Some(server::disconnect_all(ctx, handle));
                }
             });
          });
@@ -361,6 +362,10 @@ impl AgentsUi {
                         // cannot disagree.
                         self.flush(ctx, handle);
                         ctx.agent_profiles.set_enabled(&profile.id, enabled);
+                        // The kill switch is the credential's own flag rather than a draft, so it is
+                        // written now, the way a rotation is: a switch that only lives in memory is
+                        // released by the next launch.
+                        persist_profiles(handle);
 
                         self.notice = Some(match enabled {
                            true => format!("{label} may connect again."),
@@ -688,7 +693,13 @@ impl AgentsUi {
    /// it pushed the page down by the height of a paragraph and a pair of buttons and shoved every row
    /// below the one being deleted out of place. A question about one row belongs over the page, not in
    /// it.
-   fn delete_dialog(&mut self, ctx: &mut ZeusContext, theme: &Theme, ui: &mut Ui) {
+   fn delete_dialog(
+      &mut self,
+      ctx: &mut ZeusContext,
+      handle: &ZeusCtx,
+      theme: &Theme,
+      ui: &mut Ui,
+   ) {
       let Some(id) = self.confirm_delete.clone() else {
          return;
       };
@@ -778,6 +789,9 @@ impl AgentsUi {
 
       if deleted {
          ctx.agent_profiles.remove(&profile.id);
+         // A credential deleted to revoke it has to leave the sealed file too, or the next launch
+         // loads it back with every grant it held.
+         persist_profiles(handle);
 
          // The profile is gone, so its draft has nothing left to write.
          if self.draft.as_ref().is_some_and(|draft| draft.id == profile.id) {

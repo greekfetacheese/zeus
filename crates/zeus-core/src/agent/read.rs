@@ -517,7 +517,10 @@ pub fn networks(ctx: &ZeusContext) -> Value {
             .into_iter()
             .map(|(url, rpc)| {
                json!({
-                   "url": url.as_ref(),
+                   // The host, not the URL. An endpoint's path and query commonly carry a provider key,
+                   // and this projection is what a `settings.networks.read` grant hands a model — the
+                   // unshield screen answers its bundler the same way for the same reason.
+                   "host": url_host(url.as_ref()),
                    "default": rpc.default,
                    "enabled": rpc.enabled,
                    "working": rpc.check.working,
@@ -528,7 +531,7 @@ pub fn networks(ctx: &ZeusContext) -> Value {
             })
             .collect();
 
-         rpcs.sort_by(|a, b| a["url"].as_str().cmp(&b["url"].as_str()));
+         rpcs.sort_by(|a, b| a["host"].as_str().cmp(&b["host"].as_str()));
 
          json!({
              "chain": id,

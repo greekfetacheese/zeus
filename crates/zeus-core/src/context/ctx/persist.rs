@@ -326,6 +326,10 @@ impl ZeusCtx {
             // A file that is there and did not read holds the user's real grants: the store in memory
             // is a default, so a later save must refuse rather than seal the default over them.
             tracing::error!("Failed to load agent profiles, leaving the file untouched: {e:?}");
+
+            // The store is emptied before the block is set: whatever the previous vault left here
+            // authenticates against the vault that is open now, and this file did not vouch for it.
+            store.replace_from(&AgentProfileStore::default());
             store.block_saves(e.to_string());
          }
       }
@@ -347,6 +351,13 @@ impl ZeusCtx {
    ///
    /// Refuses while the store's saves are blocked, so a failed load never becomes a silent wipe.
    pub fn save_agent_profiles(&self) -> Result<(), anyhow::Error> {
+      // One save at a time, and the store read inside the lock: two edits made in one pass queue two
+      // saves, each reading whatever the store holds when it runs. Without the lock the one that read the
+      // older store can land last and undo the newer edit — a revoked credential switched back on, which
+      // is exactly the thing this file is written to prevent.
+      static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+      let _saving = SAVING.lock().unwrap_or_else(|poison| poison.into_inner());
       let key = self.read_vault(|vault| vault.wallet_state_key())?;
       let store = self.agent_profiles();
       store.save(&key)
