@@ -2100,7 +2100,12 @@ async fn a_settings_write_that_changes_nothing_says_so() {
 
    // The store behind this screen is the workspace's own file, so the test reads what is there and writes
    // the other value: which one it starts on depends on the order the suite runs in.
-   let stored = call_tool(&fixture, "settings_get", json!({"screen": "general"})).await;
+   let stored = call_tool(
+      &fixture,
+      "settings_get",
+      json!({"screen": "general"}),
+   )
+   .await;
    let held = data(&stored)["values"]["minimize_to_tray"]
       .as_bool()
       .expect("the flag the screen answers");
@@ -4711,6 +4716,51 @@ async fn an_unshield_that_names_the_stored_bundler_is_not_an_override() {
    assert!(
       ops.screened().is_empty(),
       "the unshield's own flow screens its recipient before it proves anything, so the pipeline does not"
+   );
+}
+
+#[tokio::test]
+async fn a_refused_unshield_leaves_the_stored_bundler_alone() {
+   let ops = Arc::new(FakeOps::new());
+   let fixture = Fixture::with_port(
+      &["wallet.write.unshield"],
+      &[],
+      &["settings.unshield.write"],
+      ops.clone(),
+   );
+   ops.store_bundler("https://stored.example/rpc");
+
+   let stored = fixture.ctx.bundler_url().url;
+
+   let reply = call_tool(
+      &fixture,
+      "railgun_unshield",
+      json!({
+          "wallet": MONEY_WALLET,
+          "chain": 1,
+          "token": MONEY_TOKEN,
+          "decimals": 6,
+          "amount": "1",
+          "to": MONEY_RECIPIENT,
+          "bundler_url": "https://mine.example/rpc",
+      }),
+   )
+   .await;
+
+   assert_eq!(
+      error_code(&reply),
+      Some("TOKEN_NOT_ALLOWED"),
+      "the empty allowlist refuses the unshield: {}",
+      reply.body
+   );
+   assert!(
+      ops.unshields().is_empty(),
+      "the allowlist refused the call before any flow ran"
+   );
+   assert_eq!(
+      fixture.ctx.bundler_url().url,
+      stored,
+      "a refused unshield may not change where the next one goes"
    );
 }
 

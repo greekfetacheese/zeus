@@ -272,17 +272,38 @@ fn unshield(call: &Call, arguments: Value) -> ToolFuture<'_> {
          return Ok(action::preview(value, &arguments));
       }
 
-      // A URL the app does not already hold is a change to the setting it keeps, not a choice for this call.
-      // It is written after the dry run has been answered, so a preview leaves the setting alone.
-      if exec::overrides_broadcast(flows(call), &broadcast) {
-         change_bundler(call, &broadcast).await?;
-      }
-
+      // A URL the app does not already hold is a change to the setting it keeps, not a choice for this
+      // call: the call carries it either way. So the change is admitted here and written only after the
+      // unshield lands, inside the action body — a refused unshield changes nothing, and a replay of the
+      // same action repeats neither the question nor the write.
+      let overrides = exec::overrides_broadcast(flows(call), &broadcast);
+      let bundler = broadcast.bundler_url.clone();
       let mut output = ToolOutput::new(Value::Null);
       let held = call.clone();
 
       let answer = action::run(call, "railgun_unshield", &arguments, async move {
-         Ok(super::tx::perform(&held, "railgun_unshield", capability, wanted).await?)
+         if overrides {
+            admit_bundler(&held).await?;
+         }
+
+         let mut answer = super::tx::perform(&held, "railgun_unshield", capability, wanted).await?;
+
+         if overrides
+            && let Some(url) = bundler
+            && let Err(error) = remember_bundler(&held, &url).await
+         {
+            // The unshield already went out through this URL. Saying "failed" would invite a retry
+            // that unshields twice, so the answer stays a success with the miss stated beside it.
+            answer.warnings.push(Warning {
+               code: "BUNDLER_NOT_STORED",
+               message: format!(
+                  "the unshield went out through {url}, but that URL was not stored: {error}"
+               ),
+               effect: "the next unshield that names no URL uses the previously stored one",
+            });
+         }
+
+         Ok(answer)
       })
       .await?;
 
@@ -445,24 +466,24 @@ fn broadcast_argument(arguments: &Value) -> Result<Broadcast, ToolError> {
    })
 }
 
-/// A stored setting behind a call: changing the bundler needs the grant that may write it.
-async fn change_bundler(call: &Call, broadcast: &Broadcast) -> Result<(), ToolError> {
-   let Some(url) = &broadcast.bundler_url else {
-      return Ok(());
-   };
-
-   let title = "Let the agent change the unshield bundler URL?".to_owned();
-
+/// Ask for the switch that may change where unshields are submitted.
+///
+/// The question is asked before the unshield runs, because a refusal should cost nothing. What it
+/// authorises is the write, which remember_bundler performs once the unshield has landed.
+async fn admit_bundler(call: &Call) -> Result<(), ToolError> {
    super::gate_write(
       call,
       "railgun_unshield",
       &Intent::GlobalWrite {
          capability: "settings.unshield.write",
       },
-      &title,
+      "Let the agent change the unshield bundler URL?",
    )
-   .await?;
+   .await
+}
 
+/// Make one URL the app's stored bundler, after the unshield that named it has landed.
+async fn remember_bundler(call: &Call, url: &str) -> Result<(), ToolError> {
    let screen = settings::screen("unshield").ok_or_else(|| {
       ToolError::new(
          crate::error::ErrorCode::Unsupported,
