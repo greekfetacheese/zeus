@@ -4,8 +4,10 @@ Zeus can listen for a model harness — Claude Code and anything else that speak
 `127.0.0.1`, and answer it with a grant the user wrote. This page is the user's guide: how to turn it
 on, how to connect a harness, what an agent can do, and what the app does about it.
 
-The endpoint is **the user's, in both directions**: no tool starts, stops or reconfigures it, and the
-switch is on the Agents page, in the status bar, and on `Ctrl+Shift+A`.
+The endpoint is **the user's, in both directions**: no tool starts, stops or reconfigures it. It is not
+a switch at all — Zeus opens the listener while it runs and there is at least one credential for it to
+authenticate, and closes it when the last one is deleted. The Agents page reports that state; the brake it
+offers is the credentials, not the socket.
 
 ## 1. Turning it on
 
@@ -17,7 +19,9 @@ Settings → Agents.
    - the **wallets** it may act for, each with the capabilities it holds and the tokens and NFTs that
      may leave it — the allowlist is the bound, and an empty one allows nothing;
    - the **screens** it may read or write in Settings.
-3. **Start server**. The status bar says which port it is on, and whether an agent is talking to it.
+3. **Nothing to start.** The listener opens by itself as soon as one credential exists — an endpoint with
+   nothing to authenticate accepts no one — and the status row at the top of the Agents page says which
+   port it is on.
 
 Nothing is granted by default. A fresh credential may ask `zeus_status`, `zeus_help` and
 `agent_activity`, and it can see the four `settings_*` tools — but those refuse every screen until the
@@ -26,8 +30,7 @@ grant names it, and the refusal says which switch to turn on. No wallet is visib
 ## 2. Connecting a harness
 
 The token is the whole credential. The Agents page's **Connect** panel offers the snippet for the
-harness in front of you, with the port filled in while the server is up, and **Test connection**
-performs the real handshake from inside Zeus.
+harness in front of you, with the port filled in while the server is up.
 
 | Harness | Transport | What to paste |
 |---|---|---|
@@ -61,8 +64,8 @@ the grant's allowlist, the recipient screen, the wallet lock, the app's confirma
 profile asks for every change, and the app's record. A granted write with no prompt is announced out
 loud and written to the activity ring.
 
-Two ceilings bound an autonomous action, both read from the grant and both measured against what the
-tool was promised rather than against a price:
+Two ceilings bound every agent action, in either mode, both read from the grant and both measured
+against what the tool was promised rather than against a price:
 
 - **Max price impact** (5% by default) — a swap whose simulated output is worth this much less than its
   quote is refused with `PRICE_IMPACT`.
@@ -75,8 +78,10 @@ unpriced is refused with `PRICE_UNAVAILABLE` rather than guessed at. A bridge's 
 the comparison: it is the bargain rather than a loss, so it comes off the quote before the two are
 measured. All three refusals travel as `SIMULATION_REFUSED` over MCP, and the message carries the
 numbers: "the trade loses 5.01% to price impact where this grant allows 5.00%". Both ceilings live in
-the grant editor, and a profile set to ask before every action is reviewed by the person answering the
-prompt, so none of the three fires there.
+the grant editor, and they hold whatever the profile's mode is: the window a person answers shows the
+simulation, not these ceilings, and it is answered by someone who may click through — so a mode does not
+lift them. A profile that asks before every change still asks; the ceilings decide what it is allowed to
+put in front of that person at all.
 
 Every money answer carries the reading beside the diffs, whether it was allowed or refused:
 
@@ -118,15 +123,17 @@ A row that produced a transaction links to the transaction history, where the ou
 
 ## 5. Stopping it
 
-- **Stop server** (the Agents page and the status bar, `Ctrl+Shift+A` from anywhere, including over a
-  dialog): the listener closes, a request in flight fails with "the agent server was stopped", and
-  **nothing is revoked** — the grants are still there, so Start resumes where it left off.
-- **Disconnect all agents** (the status bar, no dialog in the way): the server stops **and** every
-  credential is turned off, so no agent can reconnect until the user turns one back on. This is the
-  one to press when something looks wrong.
+There is one brake, and it takes the credentials rather than the socket.
 
-Both are announced. A control whose only feedback is a colour is useless to the person this exists
-for.
+- **Stop all agents** (the Agents page, beside the status light): every credential is turned off, so the
+  next request authenticates against nothing. **Nothing is revoked** — the grants and the profiles are
+  still there, and turning one back on is what resumes it. This is the one to press when something looks
+  wrong, and it is announced.
+- To close the socket itself, delete the last credential, or quit Zeus. The listener never answers an
+  unauthenticated request while it is up, which is why the credential is the brake that matters.
+
+A call that had already passed the grant when the switch was thrown finishes: stopping is about the next
+request, not about cancelling one in flight.
 
 ## 6. What this is not
 
