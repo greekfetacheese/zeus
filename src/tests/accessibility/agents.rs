@@ -220,12 +220,24 @@ fn creating_an_agent_shows_the_bridge_command() {
    let nodes = render_settings(&ctx, &mut gui, &zeus, Vec::new());
    let create = button_named(&nodes, "New agent");
 
-   let nodes = render_settings(
+   let mut nodes = render_settings(
       &ctx,
       &mut gui,
       &zeus,
       vec![accesskit_action(Action::Click, create)],
    );
+
+   // The snippet lands a frame or two after the panel opens, because the two paths it names are
+   // resolved off the GUI thread.
+   for _ in 0..200 {
+      if button_names(&nodes).contains(&"Copy JSON snippet") {
+         break;
+      }
+
+      nodes = render_settings(&ctx, &mut gui, &zeus, Vec::new());
+
+      std::thread::sleep(std::time::Duration::from_millis(10));
+   }
 
    let profiles = zeus.read(|zeus| zeus.agent_profiles.profiles());
    assert_eq!(
@@ -249,12 +261,14 @@ fn creating_an_agent_shows_the_bridge_command() {
 
    let words = spoken_text(&nodes);
    assert!(
-      words.iter().any(|text| text.contains("no port or token in the snippet")),
-      "the page must say the snippet carries no secret: {words:?}"
+      words
+         .iter()
+         .any(|text| text.contains("Give this snippet below to your AI Agent")),
+      "the page must say what to do with the snippet: {words:?}"
    );
    assert!(
-      words.iter().any(|text| text.contains("the bridge will connect")),
-      "the page must say the bridge follows Zeus: {words:?}"
+      words.iter().any(|text| text.contains("mcp-bridge")),
+      "the page must draw the bridge command itself: {words:?}"
    );
 }
 

@@ -22,6 +22,7 @@ use crate::gui::Page;
 use crate::gui::ui::common::{q_mark, section_heading};
 use crate::utils::TimeStamp;
 use activity::Activity;
+use connect::Connect;
 use egui::{Align, FontId, Id, Order, RichText, Sense, Ui, vec2};
 use egui_elements::layout::CrossAlign;
 use egui_elements::{
@@ -133,6 +134,8 @@ pub struct AgentsUi {
    page: Option<Page>,
    /// The words this page asked the app to say.
    notice: Option<String>,
+   /// The Connect panel, which resolves the two paths its snippet names once per process.
+   connect: Connect,
 }
 
 impl AgentsUi {
@@ -215,7 +218,7 @@ impl AgentsUi {
       ui.add_space(theme.spacing.md);
 
       let edited = match self.tab {
-         Tab::Profile => self.profile_tab(&mut profile, server, theme, ui),
+         Tab::Profile => self.profile_tab(&mut profile, theme, ui),
          Tab::Wallets => self.wallets_tab(ctx, &mut profile, theme, ui),
          Tab::Settings => self.settings_tab(&mut profile, theme, ui),
          Tab::Activity => {
@@ -469,13 +472,10 @@ impl AgentsUi {
    }
 
    /// What the agent is: its name, the one action that removes it, and the bridge snippet.
-   fn profile_tab(
-      &mut self,
-      profile: &mut AgentProfile,
-      server: &mut Option<ServerHandle>,
-      theme: &Theme,
-      ui: &mut Ui,
-   ) -> bool {
+   ///
+   /// The snippet itself lives on [`Connect`], which resolves the two paths it names off the frame and
+   /// rebuilds the command only when a different agent is drawn.
+   fn profile_tab(&mut self, profile: &mut AgentProfile, theme: &Theme, ui: &mut Ui) -> bool {
       let renamed = self.identity(profile, theme, ui);
 
       // Delete belongs to the agent itself, so it sits under the one row that names it rather than at
@@ -485,8 +485,7 @@ impl AgentsUi {
 
       ui.add_space(theme.spacing.md);
 
-      let running = server::running(server).is_some();
-      let outcome = connect::show(ui, theme, profile.id.as_str(), running);
+      let outcome = connect::show(&mut self.connect, ui, theme, &profile.id);
 
       if let Some(sentence) = outcome.notice {
          self.notice = Some(sentence);
@@ -560,6 +559,12 @@ impl AgentsUi {
          true => None,
          false => Some(profile.id.clone()),
       };
+
+      if !selected {
+         // The snippet names the binary and the session card, not the agent, so resolving them is
+         // one worker task for the life of the process rather than I/O inside a frame.
+         self.connect.open();
+      }
 
       // A screen is the same four words for every agent, so the one in front resets rather than
       // carrying the previous agent's place into the next one.
@@ -777,6 +782,7 @@ impl AgentsUi {
       self.selected = Some(profile.id.clone());
       self.tab = Tab::Profile;
       self.rename_for = None;
+      self.connect.open();
       self.notice = Some(
          "Profile created with nothing granted. Copy the Connect snippet below, then grant what it \
           may do."

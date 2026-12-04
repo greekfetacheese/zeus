@@ -5,13 +5,19 @@
 //! and then pairs, so the first call asks the owner to approve a code. A moving port, a restart or a new
 //! pairing therefore never makes the copied snippet stale, and there is no secret in it.
 //!
-//! One shape is drawn: the JSON every harness reads, which its own config file takes as it stands.
+//! One shape is drawn: the JSON every harness reads, which its own config file takes as it stands. The
+//! two paths it names are properties of the process — where the binary is, and where the session card
+//! is — so they are resolved once, on a worker, and the snippet is rebuilt only when the agent whose id
+//! it carries changes. Drawing the panel costs neither a syscall nor a JSON serialisation.
 
 use super::CONTROL;
 use crate::gui::ui::common::section_heading;
 use egui::{Align, RichText, Ui, vec2};
 use egui_elements::{Button, Label, Theme};
 use serde_json::json;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use zeus_core::agent::AgentProfileId;
 use zeus_core::persisted::{PersistedFile, file_path};
 
 /// What one pass of the panel did: what to say about a press.
@@ -21,51 +27,126 @@ pub struct Outcome {
    pub notice: Option<String>,
 }
 
-/// Draw the Connect panel for one profile.
+/// The Connect panel, and the snippet it is about.
 ///
-/// `running` only colours the status sentence: the command is stable whether the listener is up now or
-/// the harness will start it before Zeus.
-pub fn show(ui: &mut Ui, theme: &Theme, profile: &str, running: bool) -> Outcome {
-   section_heading(ui, theme.typography.large, "Connect");
+/// The panel is opened for an agent, not drawn blind: [`Connect::open`] starts the one worker that
+/// resolves [`PATHS`], and the frame after it draws a real command instead of a placeholder.
+#[derive(Default)]
+pub struct Connect {
+   /// The snippet, and the agent whose id is in it. Rebuilt only when a different agent is drawn.
+   snippet: Option<(AgentProfileId, String)>,
+   /// Whether the worker that resolves the paths is running, so a frame that draws the panel while it
+   /// is still working asks for no second one.
+   resolving: bool,
+}
 
-   let intro = concat!(
-      "Paste this into the harness once. It starts the bridge, which reads Zeus's session ",
-      "file as it runs and then asks you to approve a short code in Zeus. There is no port ",
-      "or token in the snippet, so it survives a restart or a moved listener.",
-   );
-   let status = match running {
-      true => {
-         "Zeus is listening; the bridge will connect on the harness's next start, and ask you \
-               to approve its code."
+impl Connect {
+   /// Open the panel for an agent, resolving the two paths its snippet names.
+   ///
+   /// Called where the agent is selected rather than from the draw: the frame already holds the context
+   /// write lock, so this is the only place an answer can be waited for without a reader waiting too.
+   /// The second call is a no-op, because the paths are a property of the process rather than of a run.
+   pub fn open(&mut self) {
+      if PATHS.get().is_some() || self.resolving {
+         return;
       }
-      false => {
-         "Zeus is not listening yet; start it and the bridge will connect and ask for approval."
-      }
-   };
 
-   ui.add(Label::text(RichText::new(intro).size(theme.typography.normal)).wrap());
-   ui.add_space(theme.spacing.xs);
-   ui.add(Label::text(RichText::new(status).size(theme.typography.normal)).wrap());
+      self.resolving = true;
 
-   ui.add_space(theme.spacing.md);
+      crate::runtime::rt().spawn_blocking(|| {
+         resolve();
 
-   let executable = executable();
-   let session = session_path();
-   let json = fill_json(&executable, profile, &session);
-   let mut outcome = Outcome::default();
-
-   ui.label(RichText::new("Any harness with a JSON config").size(theme.typography.large));
-   ui.add_space(theme.spacing.sm);
-   plate(ui, theme, &json);
-
-   ui.add_space(theme.spacing.sm);
-
-   if copy_button(ui, theme, "Copy JSON snippet") {
-      ui.ctx().copy_text(json);
-      outcome.notice = Some("Bridge snippet copied; no token or port in it.".to_owned());
+         // The next frame draws the real command; without this it would wait for the pointer to move.
+         crate::gui::SHARED_GUI.read(|gui| gui.request_repaint());
+      });
    }
 
-   outcome
+   /// Draw the bridge snippet for one agent.
+   fn show(&mut self, ui: &mut Ui, theme: &Theme, profile: &AgentProfileId) -> Outcome {
+      section_heading(ui, theme.typography.large, "Connect");
+
+      let intro = "Give this snippet below to your AI Agent";
+
+      ui.add(Label::text(
+         RichText::new(intro).size(theme.typography.normal),
+      ));
+
+      ui.add_space(theme.spacing.md);
+
+      let mut outcome = Outcome::default();
+
+      let Some(snippet) = self.snippet_for(profile) else {
+         // The first frame or two, while the worker resolves the paths the command names.
+         ui.add(Label::text(
+            RichText::new("Preparing the bridge command…").size(theme.typography.normal),
+         ));
+
+         return outcome;
+      };
+
+      plate(ui, theme, &snippet);
+
+      ui.add_space(theme.spacing.sm);
+
+      if copy_button(ui, theme, "Copy JSON snippet") {
+         ui.ctx().copy_text(snippet);
+         outcome.notice = Some("Bridge snippet copied; no token or port in it.".to_owned());
+      }
+
+      outcome
+   }
+
+   /// The snippet for this agent, built from the resolved paths.
+   ///
+   /// `None` until the worker has answered: a command naming an invented path would be pasted into a
+   /// harness and fail at its own start, which is worse than a frame that says it is preparing one.
+   fn snippet_for(&mut self, profile: &AgentProfileId) -> Option<String> {
+      if let Some((for_profile, snippet)) = &self.snippet
+         && for_profile == profile
+      {
+         return Some(snippet.clone());
+      }
+
+      let paths = PATHS.get()?;
+      let snippet = fill_json(
+         &paths.executable,
+         profile.as_str(),
+         &paths.session,
+      );
+
+      self.snippet = Some((profile.clone(), snippet.clone()));
+
+      Some(snippet)
+   }
+}
+
+/// Draw the Connect panel for one profile.
+pub fn show(
+   connect: &mut Connect,
+   ui: &mut Ui,
+   theme: &Theme,
+   profile: &AgentProfileId,
+) -> Outcome {
+   connect.show(ui, theme, profile)
+}
+
+/// The two places a bridge command names, resolved once for the life of the process.
+static PATHS: OnceLock<Paths> = OnceLock::new();
+
+/// The two places a bridge command names.
+pub struct Paths {
+   /// The running binary, as a harness should spawn it.
+   executable: String,
+   /// The session card, absolute so the bridge does not depend on the harness's working directory.
+   session: String,
+}
+
+/// Resolve [`PATHS`] now, if nothing has yet. Never on the frame path.
+fn resolve() -> &'static Paths {
+   PATHS.get_or_init(|| Paths {
+      executable: executable(),
+      session: session_path(),
+   })
 }
 
 /// The executable a harness should spawn.
@@ -79,7 +160,7 @@ fn executable() -> String {
 
 /// The session card's absolute path, so the bridge does not depend on the harness's working directory.
 fn session_path() -> String {
-   let path = file_path(PersistedFile::Mcp).unwrap_or_else(|_| "data/mcp.json".into());
+   let path: PathBuf = file_path(PersistedFile::Mcp).unwrap_or_else(|_| "data/mcp.json".into());
 
    std::env::current_dir()
       .map(|cwd| cwd.join(&path))
@@ -125,6 +206,17 @@ mod tests {
    const PROFILE: &str = "0123456789abcdef0123456789abcdef";
    const SESSION: &str = "/tmp/zeus/data/mcp.json";
 
+   fn id(profile: &str) -> AgentProfileId {
+      serde_json::from_str(&format!("\"{profile}\"")).expect("a profile id")
+   }
+
+   /// The panel after the worker has answered, which is the state every frame after the first is in.
+   fn resolved() -> Connect {
+      resolve();
+
+      Connect::default()
+   }
+
    #[test]
    fn the_json_names_the_bridge_the_profile_and_the_session() {
       let snippet = fill_json("/opt/zeus/zeus", PROFILE, SESSION);
@@ -153,5 +245,59 @@ mod tests {
       assert!(!snippet.contains("127.0.0.1"), "{snippet}");
       assert!(!snippet.contains("Bearer"), "{snippet}");
       assert!(!snippet.contains("65502"), "{snippet}");
+   }
+
+   /// The whole point of the state: a frame that redraws the same agent must not rebuild the snippet,
+   /// and two panels in one process share the paths resolved once.
+   #[test]
+   fn the_snippet_is_built_once_per_agent() {
+      let mut connect = resolved();
+      let profile = id(PROFILE);
+      let first = connect.snippet_for(&profile).expect("the resolved paths");
+
+      assert_eq!(
+         connect.snippet_for(&profile).as_deref(),
+         Some(first.as_str())
+      );
+
+      // A second panel shares those paths without resolving them again.
+      let mut elsewhere = Connect::default();
+
+      assert_eq!(
+         elsewhere.snippet_for(&profile).as_deref(),
+         Some(first.as_str())
+      );
+
+      // A different agent is a different command, so that one is rebuilt.
+      let other = id("fedcba9876543210fedcba9876543210");
+      let other_snippet = connect.snippet_for(&other).expect("the resolved paths");
+
+      assert!(
+         other_snippet.contains(other.as_str()),
+         "{other_snippet}"
+      );
+      assert_ne!(other_snippet, first);
+   }
+
+   #[test]
+   fn the_paths_name_the_running_binary_and_the_session_card() {
+      let paths = resolve();
+
+      // Not "ends with zeus": under cargo test the running binary is the test harness, which is
+      // exactly why the panel resolves this rather than spelling it.
+      assert!(
+         !paths.executable.is_empty(),
+         "a harness needs a binary to spawn"
+      );
+      assert!(
+         paths.session.ends_with("mcp.json"),
+         "{}",
+         paths.session
+      );
+      assert!(
+         std::path::Path::new(&paths.session).is_absolute(),
+         "{} must not depend on the harness's working directory",
+         paths.session
+      );
    }
 }
