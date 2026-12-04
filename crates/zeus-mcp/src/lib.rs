@@ -13,6 +13,7 @@ pub mod auth;
 pub mod error;
 pub mod limit;
 pub mod ops;
+pub mod pairing;
 pub mod probe;
 pub mod protocol;
 pub mod resources;
@@ -27,8 +28,10 @@ pub(crate) fn now_secs() -> u64 {
       .unwrap_or(0)
 }
 
-pub use auth::{AuthError, Caller};
+pub use auth::{AuthError, Caller, SessionCredential};
 pub use error::{ErrorCode, ProtocolError, ToolError};
-pub use ops::{AgentOps, AppInfo, BinScreen, Handback, NoOps, OpsFuture, PoolRequest, PoolVersion};
+pub use ops::{
+   AgentOps, AppInfo, BinScreen, Handback, NoOps, OpsFuture, PairDecision, PoolRequest, PoolVersion,
+};
 pub use probe::Report;
-pub use server::{BridgeSession, PREFERRED_PORT, ServerConfig, ServerHandle, ServerStatus};
+pub use server::{BridgeSession, ServerConfig, ServerHandle, ServerStatus};

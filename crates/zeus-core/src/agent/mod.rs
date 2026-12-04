@@ -41,5 +41,6 @@ pub use profile::{
 };
 pub use store::AgentProfileStore;
 pub use token::{
-   VisibleToken, generate as generate_token, hash as hash_token, verify as verify_token,
+   VisibleToken, generate as generate_token, generate_nonce, hash as hash_token,
+   verify as verify_token,
 };

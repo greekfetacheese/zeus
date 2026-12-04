@@ -32,12 +32,11 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
    ctx.agent_profiles().insert(profile.clone());
 
    let check = ctx.clone();
-   let mut config = ServerConfig::new(
+   let config = ServerConfig::new(
       ctx,
       Arc::new(NoOps),
       tokio::runtime::Handle::current(),
    );
-   config.preferred_port = 0;
 
    let server = ServerHandle::start(config).expect("the endpoint binds");
 
@@ -56,11 +55,30 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
       Some(u64::from(std::process::id()))
    );
 
-   let first = card
-      .pointer(&format!("/tokens/{}", profile.id))
+   let nonce = card
+      .get("nonce")
       .and_then(serde_json::Value::as_str)
-      .expect("a bridge token for the enabled profile")
+      .expect("the run's nonce")
       .to_owned();
+
+   assert_eq!(
+      nonce.len(),
+      64,
+      "the nonce is 32 random bytes, hex encoded"
+   );
+
+   assert_eq!(
+      health(server.port()).await.get("nonce").and_then(serde_json::Value::as_str),
+      Some(nonce.as_str()),
+      "the listener answers with the nonce its own card carries"
+   );
+
+   // The card is a rendezvous, not a credential: a reader of the disk learns where the listener is
+   // and which run it is, and nothing that authenticates a call.
+   assert!(
+      card.get("tokens").is_none(),
+      "the session card must carry no credential"
+   );
 
    #[cfg(unix)]
    {
@@ -71,44 +89,10 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
       assert_eq!(mode, 0o600, "the session file must be owner-only");
    }
 
-   // Switching the profile off removes its bridge token; switching it back on mints a fresh one,
-   // never the token that was already on disk.
+   // The kill switch lives in the store and is read on every request, so switching the profile off
+   // needs nothing written to the card.
    assert!(check.agent_profiles().set_enabled(&profile.id, false));
-
-   // The Agents page refreshes the card while the GUI holds the context write lock. The refresh must
-   // take the profiles it is handed, not re-enter that lock, or the frame deadlocks.
-   let profiles = check.agent_profiles().profiles();
-
-   check
-      .write(|_| server.refresh_bridge_tokens(&profiles))
-      .expect("the card is rewritten");
-
-   assert!(
-      read_card(&path)
-         .get("tokens")
-         .and_then(serde_json::Value::as_object)
-         .is_some_and(|tokens| tokens.is_empty()),
-      "a disabled profile has no bridge credential"
-   );
-
-   assert!(check.agent_profiles().set_enabled(&profile.id, true));
-
-   let profiles = check.agent_profiles().profiles();
-
-   check
-      .write(|_| server.refresh_bridge_tokens(&profiles))
-      .expect("the card is rewritten");
-
-   let second = read_card(&path)
-      .pointer(&format!("/tokens/{}", profile.id))
-      .and_then(serde_json::Value::as_str)
-      .expect("a fresh bridge token")
-      .to_owned();
-
-   assert_ne!(
-      first, second,
-      "a re-enabled profile gets a new per-run token"
-   );
+   assert!(!check.agent_profiles().profile(&profile.id).expect("the profile").enabled);
 
    server.stop();
 
@@ -122,4 +106,30 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
 fn read_card(path: &Path) -> serde_json::Value {
    serde_json::from_slice(&std::fs::read(path).expect("a written session file"))
       .expect("a JSON session file")
+}
+
+/// One `GET /health`, as the bridge performs it before it pairs.
+///
+/// Async on purpose: the listener is served by this same runtime, so a blocking read here would wait
+/// on itself.
+async fn health(port: u16) -> serde_json::Value {
+   use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+   let mut stream =
+      tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("a connection");
+
+   stream
+      .write_all(
+         format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+      )
+      .await
+      .expect("a request");
+
+   let mut raw = String::new();
+   stream.read_to_string(&mut raw).await.expect("an answer");
+
+   let (_, body) = raw.split_once("\r\n\r\n").expect("a body");
+
+   serde_json::from_str(body).expect("a JSON answer")
 }

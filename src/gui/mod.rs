@@ -160,6 +160,12 @@ pub struct GUI {
    /// The agent endpoint while it runs. The handle owns the listener, so dropping it is the
    /// stop: the accept loop is aborted and `mcp.json` goes with it.
    pub agent_server: Option<zeus_mcp::ServerHandle>,
+   /// Whether a listener is being bound on the blocking pool right now.
+   ///
+   /// Binding writes the card and opens a socket; the reconciliation runs every frame on the GUI
+   /// thread, so the work is handed to a worker and this flag is what stops the next frame from
+   /// starting a second one while the first is still binding.
+   pub agent_server_starting: bool,
    /// When the running app last flushed the agent audit ring to disk, if it ever has.
    ///
    /// `None` is the first entry's answer: the ring is written on the next frame rather than a whole
@@ -398,6 +404,7 @@ impl GUI {
          loading_window,
          settings,
          agent_server: None,
+         agent_server_starting: false,
          last_agent_audit_flush: None,
          tx_history,
          data_inspection: false,

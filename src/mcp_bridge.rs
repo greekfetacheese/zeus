@@ -6,20 +6,23 @@
 //! zeus mcp-bridge --profile <profile-id>
 //! ```
 //!
-//! The bridge reads the owner-only session card `data/mcp.json`, which carries the listener's current
-//! port and one per-run token per enabled profile, and forwards the harness's newline-delimited MCP
-//! JSON to `POST /mcp`. It is the same model the wallet connector's extension uses: the client
-//! discovers `{port, token}` as a pair, follows the port when the listener moves, and reloads the
-//! card on a connection failure or a 401. A stale card can at worst present the previous run's token,
-//! which the new listener no longer accepts.
+//! The bridge reads the session card `data/mcp.json` for the listener's port and run nonce, proves the
+//! listener is that run over `/health`, and then pairs. Pairing is the only place a credential comes
+//! from: the bridge mints a secret it never sends, sends `keccak256(secret)`, and Zeus shows a person
+//! a short code derived from that commitment. When the person approves, the secret is traded for a
+//! token that lives in this process only, and every later call carries it as the bearer. A card left
+//! behind by a crashed run is worth nothing: it names a port and a run, never a credential.
 //!
 //! Nothing is printed to stdout except the MCP responses; diagnostics go to stderr.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use zeus_core::agent::generate_nonce;
 use zeus_core::persisted::{PersistedFile, file_path};
+use zeus_core::{restrict_dir_to_owner, write_private_atomic};
+use zeus_eth::alloy_primitives::{hex, keccak256};
 use zeus_mcp::BridgeSession;
 
 /// How long to wait for the session card when the harness starts before Zeus does.
@@ -31,6 +34,28 @@ const SESSION_POLL: Duration = Duration::from_millis(200);
 /// The longest one tool call may take. A granted action can wait in the app's own confirmation window
 /// for five minutes, so the bridge's own HTTP wait must outlast that.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How long the identity check waits for the listener's `/health` before treating the card as stale.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long one call waits for a person to answer the pairing window before it answers "not yet".
+///
+/// Deliberately short. A harness times its own calls out — often in tens of seconds — and a call that
+/// blocks past that is a broken server to the client, not a pending approval. The window is already
+/// open by then (`warm_up` asks at spawn), so the common case is answered at once; the slow case ends
+/// in a sentence that names the code and tells the agent to call again.
+const APPROVAL_WAIT: Duration = Duration::from_secs(20);
+
+/// How often the bridge asks whether the window was answered.
+const PAIR_POLL: Duration = Duration::from_millis(250);
+
+/// The directory this harness keeps its collected token in, under the user's own state root.
+///
+/// Not Zeus's `data/`: that directory is what this design keeps free of credentials, and the card the
+/// harness is pointed at lives in it. The token is still a bearer secret, so it is stored where the
+/// harness's own state belongs — owner-only, one file per profile — and it is worth nothing outside
+/// the Zeus run that minted it.
+const STATE_DIR_NAME: &str = "zeus";
 
 /// The arguments one bridge process was started with.
 struct BridgeOptions {
@@ -48,15 +73,9 @@ pub fn is_invocation() -> bool {
 /// Run the bridge until stdin closes.
 pub fn run() -> Result<(), String> {
    let options = parse_args(std::env::args().skip(2))?;
+   let mut bridge = Bridge::new(options.profile, options.session)?;
 
-   let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .map_err(|error| format!("could not build the bridge runtime: {error}"))?;
-
-   let client = runtime
-      .block_on(async { reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build() })
-      .map_err(|error| format!("could not build the bridge client: {error}"))?;
+   bridge.warm_up();
 
    let stdin = std::io::stdin();
    let lines = BufReader::new(stdin.lock()).lines();
@@ -74,14 +93,7 @@ pub fn run() -> Result<(), String> {
       let id = body.get("id").filter(|id| !id.is_null()).cloned();
       let notification = id.is_none();
 
-      match forward(
-         &runtime,
-         &client,
-         &options.profile,
-         options.session.as_deref(),
-         line,
-         &body,
-      ) {
+      match bridge.forward(line, &body) {
          Ok(Some(response)) => {
             stdout
                .write_all(response.as_bytes())
@@ -162,57 +174,485 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<BridgeOptions, Strin
    Ok(BridgeOptions { profile, session })
 }
 
-/// Forward one message, retrying once when the listener may have moved or the card was refreshed.
-fn forward(
-   runtime: &tokio::runtime::Runtime,
-   client: &reqwest::Client,
-   profile: &str,
-   session: Option<&Path>,
-   line: &str,
-   body: &Value,
-) -> Result<Option<String>, String> {
-   let (mut port, mut token) = read_session_wait(profile, session)?;
+/// What one read of the session card says: where the listener is, and which run it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Session {
+   port: u16,
+   nonce: String,
+}
 
-   for attempt in 0..2 {
-      match post(runtime, client, port, &token, line, body) {
-         Ok((status, bytes)) => {
-            if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
-               let next = read_session(profile, session)?;
+/// Whether an answer to `/health` came from the run the card names.
+enum Identity {
+   /// The listener on the card's port answered with the card's nonce.
+   Ours,
+   /// Something answered there, but not with the card's nonce.
+   Another,
+   /// Nothing answered, or the answer was not a successful health response.
+   Silent,
+}
 
-               if next == (port, token) {
+/// This process's half of the pairing: the secret only it holds, and the token it collected.
+struct Bridge {
+   runtime: tokio::runtime::Runtime,
+   client: reqwest::Client,
+   profile: String,
+   session: Option<PathBuf>,
+   /// The listener the card currently names.
+   port: u16,
+   /// The hex secret. It never leaves this process; the commitment is what Zeus sees.
+   secret: String,
+   /// `keccak256(secret)`, hex — the identity a person approves.
+   commitment: String,
+   /// The code Zeus rendered for this commitment, so an error can name it.
+   code: String,
+   /// The credential this run collected.
+   token: Option<String>,
+   /// The listener run the token belongs to, so a file written for a Zeus that has since restarted is
+   /// not even tried.
+   run: String,
+   /// Where this harness keeps that token, resolved once at start.
+   state: Option<PathBuf>,
+}
+
+impl Bridge {
+   fn new(profile: String, session: Option<PathBuf>) -> Result<Self, String> {
+      let runtime = tokio::runtime::Builder::new_current_thread()
+         .enable_all()
+         .build()
+         .map_err(|error| format!("could not build the bridge runtime: {error}"))?;
+
+      let client = runtime
+         .block_on(async { reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build() })
+         .map_err(|error| format!("could not build the bridge client: {error}"))?;
+
+      let (secret, commitment) = fresh_secret()?;
+
+      Ok(Self {
+         runtime,
+         client,
+         profile,
+         session,
+         port: 0,
+         secret,
+         commitment,
+         code: String::new(),
+         token: None,
+         run: String::new(),
+         state: state_dir(),
+      })
+   }
+
+   /// Ask for the window before the harness's first message, so a person is already looking at it by
+   /// the time the handshake needs an answer. Best effort: a missing Zeus is reported by the call that
+   /// needs it.
+   fn warm_up(&mut self) {
+      if let Ok(card) = self.read_session() {
+         self.port = card.port;
+         self.run = card.nonce;
+
+         // A token this harness collected from this same Zeus run needs no window at all.
+         if let Some(token) = self.load_paired() {
+            self.token = Some(token);
+            return;
+         }
+
+         let _ = self.ask();
+      }
+   }
+
+   /// Forward one message, retrying once when the listener moved or the credential is gone.
+   fn forward(&mut self, line: &str, body: &Value) -> Result<Option<String>, String> {
+      let mut card = self.read_session_wait()?;
+      self.port = card.port;
+
+      for attempt in 0..2 {
+         // Nothing leaves this process until the listener proves it is the run that wrote the card: a
+         // card left behind by a crashed Zeus names a port the kernel may have handed to something else
+         // since, and the secret's commitment must not be the first thing that stranger learns.
+         self.run.clone_from(&card.nonce);
+
+         match identify(&self.runtime, &self.client, &card) {
+            Identity::Ours => {}
+            Identity::Another => {
+               let next = self.read_session()?;
+
+               if next == card {
                   return Err(
-                     "the bridge credential is no longer valid; open Settings → Agents → Connect and copy the command again"
+                     "the port in Zeus's session card is answered by another program; start Zeus and retry"
                         .to_owned(),
                   );
                }
 
-               (port, token) = next;
+               card = next;
+               self.port = card.port;
                continue;
             }
+            Identity::Silent => {
+               let next = self.read_session()?;
 
-            return response_body(status, bytes);
-         }
-         Err(_) if attempt == 0 => {
-            let next = read_session(profile, session)?;
+               if next == card {
+                  return Err(
+                     "Zeus is not running, or its agent endpoint is not reachable; start Zeus and retry"
+                        .to_owned(),
+                  );
+               }
 
-            if next == (port, token) {
-               return Err(
-                  "Zeus is not running, or its agent endpoint is not reachable; start Zeus and retry"
-                     .to_owned(),
-               );
+               card = next;
+               self.port = card.port;
+               continue;
             }
-
-            (port, token) = next;
          }
-         Err(error) => {
+
+         self.ensure_token(APPROVAL_WAIT)?;
+
+         let token = self.token.as_deref().unwrap_or_default();
+
+         match post(
+            &self.runtime,
+            &self.client,
+            card.port,
+            token,
+            line,
+            body,
+         ) {
+            Ok((status, bytes)) => {
+               if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+                  // Zeus restarted and forgot every pairing. A fresh secret is what opens a new
+                  // window; reusing the old commitment would be refused as already collected.
+                  self.reset_pairing();
+
+                  card = self.read_session()?;
+                  self.port = card.port;
+                  continue;
+               }
+
+               return response_body(status, bytes);
+            }
+            Err(_) if attempt == 0 => {
+               let next = self.read_session()?;
+
+               if next == card {
+                  return Err(
+                     "Zeus is not running, or its agent endpoint is not reachable; start Zeus and retry"
+                        .to_owned(),
+                  );
+               }
+
+               card = next;
+               self.port = card.port;
+            }
+            Err(error) => {
+               return Err(format!(
+                  "the agent endpoint did not answer: {error}"
+               ));
+            }
+         }
+      }
+
+      Err("the agent endpoint did not answer".to_owned())
+   }
+
+   /// Hold a token, or wait at most `wait` for the window and then say so.
+   ///
+   /// `wait` is a parameter rather than a constant so a test can walk the timeout without a person and
+   /// without a minute of wall clock.
+   fn ensure_token(&mut self, wait: Duration) -> Result<(), String> {
+      if self.token.is_some() {
+         return Ok(());
+      }
+
+      let deadline = Instant::now() + wait;
+
+      loop {
+         let state = self.ask()?;
+
+         match state.as_str() {
+            "approved" => {
+               let token = self.claim()?;
+
+               self.token = Some(token);
+               self.keep_paired();
+               return Ok(());
+            }
+            "denied" => {
+               return Err(format!(
+                  "the connection was refused in Zeus; approve code {} there, then call this tool again",
+                  self.code
+               ));
+            }
+            _ => {}
+         }
+
+         if Instant::now() >= deadline {
             return Err(format!(
-               "the agent endpoint did not answer: {error}"
+               "Zeus is waiting for you to approve code {}; approve it there, then call this tool \
+                again — this call ended so the harness would not hang",
+               self.code
             ));
          }
+
+         std::thread::sleep(PAIR_POLL);
       }
    }
 
-   Err("the agent endpoint did not answer".to_owned())
+   /// Ask Zeus where this commitment stands, storing the code it renders.
+   fn ask(&mut self) -> Result<String, String> {
+      let url = format!("http://127.0.0.1:{}/pair", self.port);
+      let body = json!({
+         "profile": self.profile,
+         "label": "an MCP client",
+         "commitment": self.commitment,
+      });
+
+      let (status, bytes) = self.post_json(&url, &body)?;
+      let answer: Value = serde_json::from_slice(&bytes)
+         .map_err(|error| format!("the pairing answer was not JSON: {error}"))?;
+
+      if let Some(code) = answer.get("code").and_then(Value::as_str) {
+         self.code = code.to_owned();
+      }
+
+      if !status.is_success() {
+         return Err(
+            answer
+               .pointer("/error/message")
+               .and_then(Value::as_str)
+               .unwrap_or("Zeus refused the pairing request")
+               .to_owned(),
+         );
+      }
+
+      Ok(answer.get("state").and_then(Value::as_str).unwrap_or("pending").to_owned())
+   }
+
+   /// Trade the revealed secret for the token its commitment was approved for.
+   fn claim(&mut self) -> Result<String, String> {
+      let url = format!("http://127.0.0.1:{}/pair/claim", self.port);
+      let body = json!({
+         "commitment": self.commitment,
+         "secret": self.secret,
+      });
+
+      let (status, bytes) = self.post_json(&url, &body)?;
+      let answer: Value = serde_json::from_slice(&bytes)
+         .map_err(|error| format!("the claim answer was not JSON: {error}"))?;
+
+      if !status.is_success() {
+         return Err(
+            answer
+               .pointer("/error/message")
+               .and_then(Value::as_str)
+               .unwrap_or("Zeus did not hand out a token")
+               .to_owned(),
+         );
+      }
+
+      answer
+         .get("token")
+         .and_then(Value::as_str)
+         .map(str::to_owned)
+         .ok_or_else(|| "the claim answer carried no token".to_owned())
+   }
+
+   fn post_json(&self, url: &str, body: &Value) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
+      self.runtime.block_on(async {
+         let response = self
+            .client
+            .post(url)
+            .json(body)
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+         let status = response.status();
+         let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+
+         Ok::<_, String>((status, bytes.to_vec()))
+      })
+   }
+
+   /// Forget the collected token and mint a new secret, which is what a restarted or locked Zeus needs.
+   fn reset_pairing(&mut self) {
+      self.token = None;
+      self.forget_paired();
+      self.forget_state_directory();
+
+      if let Ok((secret, commitment)) = fresh_secret() {
+         self.secret = secret;
+         self.commitment = commitment;
+      }
+
+      self.code.clear();
+   }
+
+   /// The one file this profile's approval is remembered in.
+   fn paired_path(&self) -> Option<PathBuf> {
+      self.state.as_ref().map(|dir| dir.join(format!("bridge-{}.json", self.profile)))
+   }
+
+   /// The token this harness collected from the Zeus run that is answering now.
+   ///
+   /// A token minted by a previous run is worthless — Zeus forgot it on exit — so a file that names
+   /// another run is not even tried, and the approval it recorded is asked for again.
+   fn load_paired(&self) -> Option<String> {
+      let bytes = std::fs::read(self.paired_path()?).ok()?;
+      let kept: Value = serde_json::from_slice(&bytes).ok()?;
+
+      if kept.get("run").and_then(Value::as_str) != Some(self.run.as_str()) {
+         return None;
+      }
+
+      kept.get("token").and_then(Value::as_str).map(str::to_owned)
+   }
+
+   /// Keep the collected token, owner-only, so the next bridge process asks no window.
+   fn keep_paired(&self) {
+      let Some(path) = self.paired_path() else {
+         return;
+      };
+      let kept = json!({
+         "run": self.run,
+         "profile": self.profile,
+         "token": self.token,
+      });
+
+      if let Some(parent) = path.parent() {
+         if let Err(error) = std::fs::create_dir_all(parent) {
+            eprintln!("zeus mcp bridge: could not keep the connection: {error}");
+            return;
+         }
+
+         // A token in a world-readable directory is a token anybody can read: the file is 0600, but
+         // the directories above it must not be traversable either. Both levels, because the parent
+         // `zeus/` is created by the same call and would otherwise keep the umask's 0775.
+         for directory in [Some(parent), parent.parent()].into_iter().flatten() {
+            if let Err(error) = restrict_dir_to_owner(directory) {
+               eprintln!("zeus mcp bridge: could not restrict the state directory: {error}");
+            }
+         }
+      }
+
+      let bytes = serde_json::to_vec_pretty(&kept).unwrap_or_default();
+
+      if let Err(error) = write_private_atomic(&path, &bytes) {
+         eprintln!("zeus mcp bridge: could not keep the connection: {error}");
+      }
+   }
+
+   /// Drop the harness's state directory when the token was the only thing in it.
+   ///
+   /// An empty directory is not a credential, but it is a landmark: a scanner learns the path is real
+   /// and watched for, and the next Zeus locks it again. Removing it leaves nothing behind.
+   fn forget_state_directory(&self) {
+      let Some(dir) = self.state.as_ref() else {
+         return;
+      };
+
+      if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none()) {
+         let _ = std::fs::remove_dir(dir);
+      }
+   }
+
+   /// Drop the kept token, so a refused or expired one is never read again.
+   fn forget_paired(&self) {
+      if let Some(path) = self.paired_path() {
+         let _ = std::fs::remove_file(path);
+      }
+   }
+
+   /// Read the card once; the run it names must still be reachable.
+   fn read_session(&self) -> Result<Session, String> {
+      let path = match self.session.as_ref() {
+         Some(path) => path.to_path_buf(),
+         None => file_path(PersistedFile::Mcp).map_err(|error| error.to_string())?,
+      };
+      let bytes = std::fs::read(&path).map_err(|_| {
+         "Zeus is not running (its agent session file is missing); start Zeus and retry".to_owned()
+      })?;
+      let card: BridgeSession = serde_json::from_slice(&bytes)
+         .map_err(|error| format!("the agent session file is not readable: {error}"))?;
+
+      Ok(Session {
+         port: card.port,
+         nonce: card.nonce,
+      })
+   }
+
+   /// Read the card, waiting briefly for Zeus to come up when the harness started first.
+   fn read_session_wait(&self) -> Result<Session, String> {
+      let deadline = Instant::now() + SESSION_WAIT;
+
+      loop {
+         match self.read_session() {
+            Ok(session) => return Ok(session),
+            Err(error)
+               if Instant::now() < deadline && error.contains("session file is missing") =>
+            {
+               std::thread::sleep(SESSION_POLL);
+            }
+            Err(error) => return Err(error),
+         }
+      }
+   }
+}
+
+/// The directory a harness keeps its own state in, portably.
+///
+/// `XDG_STATE_HOME` on unix when it is set, `%LOCALAPPDATA%` on Windows. `None` when the environment
+/// names no user directory at all: the bridge then keeps nothing, so the next start asks again rather
+/// than writing a credential somewhere it cannot protect.
+fn state_dir() -> Option<PathBuf> {
+   #[cfg(windows)]
+   let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+
+   #[cfg(not(windows))]
+   let root = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| {
+      std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
+   });
+
+   Some(root?.join(STATE_DIR_NAME).join("mcp"))
+}
+
+/// A fresh secret and the commitment Zeus will show a person.
+fn fresh_secret() -> Result<(String, String), String> {
+   let secret = generate_nonce();
+   let bytes = hex::decode(&secret)
+      .map_err(|error| format!("could not seed the pairing secret: {error}"))?;
+
+   Ok((secret, hex::encode(keccak256(&bytes))))
+}
+
+/// Ask the listener on the card's port which run it is.
+///
+/// The request carries no credential: the answer is the point, and it opens nothing.
+fn identify(
+   runtime: &tokio::runtime::Runtime,
+   client: &reqwest::Client,
+   session: &Session,
+) -> Identity {
+   let url = format!("http://127.0.0.1:{}/health", session.port);
+
+   let answer = runtime.block_on(async {
+      let response = client.get(&url).timeout(HEALTH_TIMEOUT).send().await.ok()?;
+
+      if !response.status().is_success() {
+         return None;
+      }
+
+      response.bytes().await.ok()
+   });
+
+   let Some(bytes) = answer else {
+      return Identity::Silent;
+   };
+
+   let nonce = serde_json::from_slice::<Value>(&bytes)
+      .ok()
+      .and_then(|body| body.get("nonce").and_then(Value::as_str).map(str::to_owned));
+
+   match nonce {
+      Some(nonce) if nonce == session.nonce => Identity::Ours,
+      _ => Identity::Another,
+   }
 }
 
 /// One POST, with the modern era's headers synthesized from the stdio request.
@@ -338,41 +778,6 @@ fn response_body(status: reqwest::StatusCode, bytes: Vec<u8>) -> Result<Option<S
    ))
 }
 
-/// Read the card once; the profile must have a bridge token in it.
-fn read_session(profile: &str, session: Option<&Path>) -> Result<(u16, String), String> {
-   let path = match session {
-      Some(path) => path.to_path_buf(),
-      None => file_path(PersistedFile::Mcp).map_err(|error| error.to_string())?,
-   };
-   let bytes = std::fs::read(&path).map_err(|_| {
-      "Zeus is not running (its agent session file is missing); start Zeus and retry".to_owned()
-   })?;
-   let session: BridgeSession = serde_json::from_slice(&bytes)
-      .map_err(|error| format!("the agent session file is not readable: {error}"))?;
-   let token = session.tokens.get(profile).cloned().ok_or_else(|| {
-      format!(
-         "this profile has no bridge credential; open Settings → Agents → Connect for {profile}"
-      )
-   })?;
-
-   Ok((session.port, token))
-}
-
-/// Read the card, waiting briefly for Zeus to come up when the harness started first.
-fn read_session_wait(profile: &str, session: Option<&Path>) -> Result<(u16, String), String> {
-   let deadline = Instant::now() + SESSION_WAIT;
-
-   loop {
-      match read_session(profile, session) {
-         Ok(session) => return Ok(session),
-         Err(error) if Instant::now() < deadline && error.contains("session file is missing") => {
-            std::thread::sleep(SESSION_POLL);
-         }
-         Err(error) => return Err(error),
-      }
-   }
-}
-
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -409,7 +814,7 @@ mod tests {
 
       assert_eq!(
          options.session.as_deref(),
-         Some(Path::new("/tmp/zeus/data/mcp.json"))
+         Some(std::path::Path::new("/tmp/zeus/data/mcp.json"))
       );
 
       let options = parse_args(args(&[
@@ -420,7 +825,7 @@ mod tests {
       .expect("a session");
       assert_eq!(
          options.session.as_deref(),
-         Some(Path::new("/tmp/mcp.json"))
+         Some(std::path::Path::new("/tmp/mcp.json"))
       );
 
       assert!(parse_args(args(&["--profile", "abc", "--session"])).is_err());
@@ -483,56 +888,97 @@ mod tests {
       assert!(error_reply(None, "ignored").contains("\"id\":null"));
    }
 
-   #[test]
-   fn a_forwarded_call_carries_the_card_token_and_the_era_headers() {
+   /// A stand-in for the listener: answers the three handshake routes and records every request.
+   fn fake_listener(nonce: &'static str) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
       let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+      listener.set_nonblocking(true).expect("a non-blocking listener");
       let port = listener.local_addr().expect("an address").port();
-      let (captured_tx, captured_rx) = std::sync::mpsc::channel();
+      let (sender, requests) = std::sync::mpsc::channel();
 
-      let server = std::thread::spawn(move || {
-         let (mut stream, _) = listener.accept().expect("a connection");
-         let mut request = Vec::new();
-         let mut buffer = [0u8; 1024];
+      std::thread::spawn(move || {
+         let deadline = Instant::now() + Duration::from_secs(5);
 
-         loop {
-            let read = stream.read(&mut buffer).expect("a request");
+         while Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+               std::thread::sleep(Duration::from_millis(5));
+               continue;
+            };
 
-            if read == 0 {
-               break;
-            }
+            let request = read_request(&mut stream);
+            let path = request
+               .split(|byte| *byte == b' ')
+               .nth(1)
+               .map(<[u8]>::to_vec)
+               .unwrap_or_default();
 
-            request.extend_from_slice(&buffer[..read]);
+            let answer = if path.starts_with(b"/health") {
+               format!(r#"{{"status":"ok","nonce":"{nonce}"}}"#)
+            } else if path.starts_with(b"/pair/claim") {
+               r#"{"token":"zk_paired","profile":"p"}"#.to_owned()
+            } else if path.starts_with(b"/pair") {
+               r#"{"state":"approved","code":"AAAA-BBBB-CCCC-DDDD"}"#.to_owned()
+            } else {
+               r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_owned()
+            };
 
-            if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-               let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
-               let length = headers
-                  .lines()
-                  .find_map(|line| line.strip_prefix("content-length: "))
-                  .and_then(|value| value.trim().parse::<usize>().ok())
-                  .unwrap_or(0);
+            let _ = sender.send(request);
 
-               if request.len() >= end + 4 + length {
-                  break;
-               }
-            }
+            let head = format!(
+               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+               answer.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(answer.as_bytes());
          }
-
-         captured_tx.send(request.clone()).expect("captured");
-
-         let body = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
-         write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-            body.len(),
-            body
-         )
-         .expect("a response");
       });
 
-      let dir = std::env::temp_dir().join(format!("zeus-mcp-bridge-{}", std::process::id()));
+      (port, requests)
+   }
+
+   /// One request off a connection: the head plus the body its `Content-Length` declares.
+   fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
+      stream.set_read_timeout(Some(Duration::from_secs(2))).expect("a read timeout");
+
+      let mut request = Vec::new();
+      let mut buffer = [0u8; 1024];
+
+      loop {
+         let read = stream.read(&mut buffer).unwrap_or(0);
+
+         if read == 0 {
+            break;
+         }
+
+         request.extend_from_slice(&buffer[..read]);
+
+         if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
+            let length = headers
+               .lines()
+               .find_map(|line| line.strip_prefix("content-length: "))
+               .and_then(|value| value.trim().parse::<usize>().ok())
+               .unwrap_or(0);
+
+            if request.len() >= end + 4 + length {
+               break;
+            }
+         }
+      }
+
+      request
+   }
+
+   #[test]
+   fn a_forwarded_call_pairs_first_and_then_carries_the_collected_token() {
+      let (port, requests) = fake_listener("run-one");
+
+      let dir = std::env::temp_dir().join(format!(
+         "zeus-mcp-bridge-forward-{}",
+         std::process::id()
+      ));
       std::fs::create_dir_all(&dir).expect("a directory");
       let session = dir.join("mcp.json");
-      let card = json!({"port": port, "tokens": {"p": "zk_test"}});
+      let card = json!({"port": port, "nonce": "run-one"});
 
       std::fs::write(
          &session,
@@ -540,13 +986,6 @@ mod tests {
       )
       .expect("a card");
 
-      let runtime = tokio::runtime::Builder::new_current_thread()
-         .enable_all()
-         .build()
-         .expect("a runtime");
-      let client = runtime
-         .block_on(async { reqwest::Client::builder().timeout(Duration::from_secs(5)).build() })
-         .expect("a client");
       let body = json!({
           "jsonrpc": "2.0",
           "id": 1,
@@ -556,39 +995,225 @@ mod tests {
               "_meta": {"protocolVersion": "2025-11-25", "clientCapabilities": {}}
           }
       });
-      let line = body.to_string();
 
-      let answer = forward(
-         &runtime,
-         &client,
-         "p",
-         Some(&session),
-         &line,
-         &body,
-      )
-      .expect("a forwarded call");
+      let mut bridge = Bridge::new("p".to_owned(), Some(session)).expect("a bridge");
+      // Never the real user state directory: this test collects a token.
+      bridge.state = Some(dir.clone());
+
+      let answer = bridge.forward(&body.to_string(), &body).expect("a forwarded call");
       assert_eq!(
          answer.as_deref(),
          Some(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
       );
 
-      let request =
-         String::from_utf8_lossy(&captured_rx.recv().expect("a captured request")).to_lowercase();
+      let probe_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the health probe");
+      let probe = String::from_utf8_lossy(&probe_bytes);
 
+      assert!(probe.starts_with("GET /health"), "{probe}");
       assert!(
-         request.contains("authorization: bearer zk_test"),
-         "{request}"
-      );
-      assert!(
-         request.contains("mcp-method: tools/call"),
-         "{request}"
-      );
-      assert!(
-         request.contains("mcp-name: wallet_list"),
-         "{request}"
+         !probe.to_lowercase().contains("authorization:"),
+         "the probe must not carry a token: {probe}"
       );
 
-      server.join().expect("the fake server");
+      let ask_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the pairing request");
+      let ask = String::from_utf8_lossy(&ask_bytes);
+
+      assert!(ask.starts_with("POST /pair"), "{ask}");
+      assert!(ask.contains("commitment"), "{ask}");
+      assert!(
+         !ask.to_lowercase().contains("authorization:"),
+         "the pairing request must not carry a token: {ask}"
+      );
+
+      let claim_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the claim");
+      let claim = String::from_utf8_lossy(&claim_bytes);
+
+      assert!(claim.starts_with("POST /pair/claim"), "{claim}");
+      assert!(claim.contains("secret"), "{claim}");
+
+      let call_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the forwarded call");
+      let call = String::from_utf8_lossy(&call_bytes).to_lowercase();
+
+      assert!(
+         call.contains("authorization: bearer zk_paired"),
+         "{call}"
+      );
+      assert!(call.contains("mcp-method: tools/call"), "{call}");
+      assert!(call.contains("mcp-name: wallet_list"), "{call}");
+
+      let _ = std::fs::remove_dir_all(&dir);
+   }
+
+   /// A window nobody answers must end the call, not hold it open until the harness gives up.
+   #[test]
+   fn an_unanswered_window_ends_the_call_with_the_code_instead_of_hanging() {
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+      listener.set_nonblocking(true).expect("a non-blocking listener");
+      let port = listener.local_addr().expect("an address").port();
+
+      let hook = std::thread::spawn(move || {
+         let deadline = Instant::now() + Duration::from_secs(2);
+
+         while Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+               std::thread::sleep(Duration::from_millis(5));
+               continue;
+            };
+
+            let _ = read_request(&mut stream);
+            // A window that stays up: approval is the person's to give, never the bridge's to assume.
+            let answer = r#"{"state":"pending","code":"AAAA-BBBB-CCCC-DDDD"}"#;
+            let head = format!(
+               "HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+",
+               answer.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(answer.as_bytes());
+         }
+      });
+
+      let mut bridge = Bridge::new("p".to_owned(), None).expect("a bridge");
+      bridge.port = port;
+
+      // The timeout is a parameter, so the walk costs milliseconds here and seconds in practice.
+      let started = Instant::now();
+      let error = bridge
+         .ensure_token(Duration::from_millis(300))
+         .expect_err("a window nobody answered");
+
+      assert!(
+         started.elapsed() < Duration::from_secs(3),
+         "the call returned in {:?}, not after the harness's own timeout",
+         started.elapsed()
+      );
+      assert!(error.contains("AAAA-BBBB-CCCC-DDDD"), "{error}");
+      assert!(error.contains("call this tool again"), "{error}");
+      assert!(bridge.token.is_none(), "nothing was collected");
+
+      let _ = hook.join();
+   }
+
+   #[test]
+   fn a_collected_token_is_kept_for_its_own_run_and_forgotten_by_a_new_one() {
+      let dir = std::env::temp_dir().join(format!(
+         "zeus-mcp-bridge-kept-{}",
+         std::process::id()
+      ));
+      std::fs::create_dir_all(&dir).expect("a directory");
+      let session = dir.join("mcp.json");
+
+      std::fs::write(&session, b"{}").expect("a card");
+
+      let mut bridge = Bridge::new("p".to_owned(), Some(session.clone())).expect("a bridge");
+
+      bridge.state = Some(dir.clone());
+      bridge.run = "run-one".to_owned();
+      bridge.token = Some("zk_kept".to_owned());
+      bridge.keep_paired();
+
+      let kept = dir.join("bridge-p.json");
+      assert!(
+         kept.exists(),
+         "the approval is kept beside the harness"
+      );
+
+      #[cfg(unix)]
+      {
+         use std::os::unix::fs::PermissionsExt;
+
+         let file = std::fs::metadata(&kept).expect("the kept file");
+         let parent = std::fs::metadata(&dir).expect("the state directory");
+
+         assert_eq!(
+            file.permissions().mode() & 0o777,
+            0o600,
+            "the token is owner-only"
+         );
+         assert_eq!(
+            parent.permissions().mode() & 0o777,
+            0o700,
+            "the directory that holds it is owner-only too"
+         );
+      }
+
+      let mut again = Bridge::new("p".to_owned(), Some(session.clone())).expect("a bridge");
+
+      again.state = Some(dir.clone());
+      again.run = "run-one".to_owned();
+
+      assert_eq!(again.load_paired().as_deref(), Some("zk_kept"));
+
+      // A token that belongs to the previous Zeus run is not even tried: the card names the new run.
+      again.run = "run-two".to_owned();
+      assert_eq!(again.load_paired(), None);
+
+      again.run = "run-one".to_owned();
+      again.forget_paired();
+      assert!(
+         !kept.exists(),
+         "a refused credential is dropped, not kept"
+      );
+
+      let _ = std::fs::remove_dir_all(&dir);
+   }
+
+   /// The state directory is a user directory, never Zeus's own data folder.
+   #[test]
+   fn the_kept_token_lives_under_the_user_state_root_and_not_in_zeus_data() {
+      let Some(dir) = state_dir() else {
+         return;
+      };
+
+      assert!(dir.ends_with("zeus/mcp"), "{}", dir.display());
+      assert!(
+         !dir.starts_with(zeus_core::persisted::data_dir().expect("a data dir")),
+         "{} must not be inside Zeus's data directory",
+         dir.display()
+      );
+   }
+
+   #[test]
+   fn a_card_answered_by_another_run_is_never_asked_to_pair() {
+      let (port, requests) = fake_listener("somebody-else");
+
+      let dir = std::env::temp_dir().join(format!(
+         "zeus-mcp-bridge-mismatch-{}",
+         std::process::id()
+      ));
+      std::fs::create_dir_all(&dir).expect("a directory");
+      let session = dir.join("mcp.json");
+      let card = json!({"port": port, "nonce": "run-one"});
+
+      std::fs::write(
+         &session,
+         serde_json::to_vec(&card).expect("the card is JSON"),
+      )
+      .expect("a card");
+
+      let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+      let mut bridge = Bridge::new("p".to_owned(), Some(session)).expect("a bridge");
+
+      let error = bridge
+         .forward(&body.to_string(), &body)
+         .expect_err("a card that names another run");
+
+      assert!(error.contains("another program"), "{error}");
+
+      let probe_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the health probe");
+      let probe = String::from_utf8_lossy(&probe_bytes);
+      assert!(probe.starts_with("GET /health"), "{probe}");
+
+      // The probe is the only request that left: a stranger never sees the commitment or a token.
+      assert!(
+         requests.recv_timeout(Duration::from_secs(1)).is_err(),
+         "a disowned card must not reach the pairing routes"
+      );
+
       let _ = std::fs::remove_dir_all(&dir);
    }
 }

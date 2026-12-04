@@ -46,6 +46,17 @@ pub fn generate() -> (VisibleToken, [u8; 32]) {
    (VisibleToken(visible), hash)
 }
 
+/// A random identifier a listener publishes beside its port.
+///
+/// It authenticates nothing: the listener hands it out in its own health answer, so it is never
+/// hashed. Its job is to name one run, so a client holding a session card written by an earlier run
+/// can tell that the port now belongs to a different process before it presents a credential.
+pub fn generate_nonce() -> String {
+   let mut bytes = [0u8; TOKEN_BYTES];
+   rand::rngs::OsRng.fill_bytes(&mut bytes);
+   hex::encode(bytes)
+}
+
 /// `keccak256` of the token exactly as a client sends it, prefix included.
 pub fn hash(token: &str) -> [u8; 32] {
    keccak256(token.as_bytes()).0

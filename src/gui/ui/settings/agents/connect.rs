@@ -1,9 +1,9 @@
 //! The Connect panel: the one command a harness is pointed at Zeus with.
 //!
 //! A harness is configured once with a stable stdio command, not with a URL and a token. The command
-//! runs `zeus mcp-bridge --profile <id>`; the bridge reads the owner-only session card and follows the
-//! listener's port and its per-run credential. A port conflict or a token rotation therefore never
-//! makes the copied snippet stale, and there is no secret in it.
+//! runs `zeus mcp-bridge --profile <id>`; the bridge follows the listener's port from the session card
+//! and then pairs, so the first call asks the owner to approve a code. A moving port, a restart or a
+//! rotated credential therefore never makes the copied snippet stale, and there is no secret in it.
 //!
 //! Two shapes of the same command are drawn because harnesses differ only in where the command goes:
 //! Claude Code's own add line, and the JSON every other harness reads.
@@ -31,12 +31,17 @@ pub fn show(ui: &mut Ui, theme: &Theme, profile: &str, running: bool) -> Outcome
 
    let intro = concat!(
       "Paste one of these into the harness once. It starts the bridge, which reads Zeus's ",
-      "session file as it runs: there is no port or token in the snippet, so it survives ",
-      "a port change or a rotated credential.",
+      "session file as it runs and then asks you to approve a short code in Zeus. There is ",
+      "no port or token in the snippet, so it survives a restart or a moved listener.",
    );
    let status = match running {
-      true => "Zeus is listening; the bridge will connect on the harness's next start.",
-      false => "Zeus is not listening yet; start it and the bridge will connect or retry.",
+      true => {
+         "Zeus is listening; the bridge will connect on the harness's next start, and ask you \
+               to approve its code."
+      }
+      false => {
+         "Zeus is not listening yet; start it and the bridge will connect and ask for approval."
+      }
    };
 
    ui.add(Label::text(RichText::new(intro).size(theme.typography.normal)).wrap());

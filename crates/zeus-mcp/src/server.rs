@@ -11,11 +11,12 @@
 //! had is answered "the agent server was stopped" rather than served. Two listeners can run in one process
 //! over one path, so a stop removes the card only when the card names the listener that is stopping.
 
-use crate::auth::{AuthError, BridgeCredential, Caller, authenticate};
+use crate::auth::{AuthError, Caller, SessionCredential, authenticate};
 use crate::error::ProtocolError;
 use crate::limit::RateLimiter;
 use crate::now_secs;
-use crate::ops::AgentOps;
+use crate::ops::{AgentOps, PairDecision};
+use crate::pairing::Book;
 use crate::protocol::era::{self, Headers};
 use crate::protocol::jsonrpc::{self, Incoming};
 use crate::protocol::types;
@@ -23,7 +24,6 @@ use crate::resources;
 use crate::tools::{self, Call};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -31,28 +31,26 @@ use std::process;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 use warp::http::StatusCode;
 use warp::http::header::{HeaderValue, WWW_AUTHENTICATE};
 use warp::reply::Response;
 use warp::{Filter, Rejection, Reply};
 use zeus_core::ZeusCtx;
-use zeus_core::agent::{AgentProfile, generate_token};
+use zeus_core::agent::{generate_nonce, generate_token};
 use zeus_core::persisted::{PersistedFile, ensure_data_dir, file_path};
 use zeus_core::write_private_atomic;
-
-/// The port the server asks for first.
-///
-/// Chosen outside the dapp connector's band, which owns 65534 down to 65503 and walks it: a second
-/// listener inside that range would make the connector's own walk ambiguous.
-pub const PREFERRED_PORT: u16 = 65502;
-
-/// How far down the walk goes before giving up.
-const PORT_ATTEMPTS: u16 = 8;
+use zeus_eth::alloy_primitives::{hex, keccak256};
 
 /// The largest request body the endpoint accepts.
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
+
+/// How many times a pairing window retries while another prompt already owns the screen.
+const BUSY_RETRIES: usize = 25;
+
+/// How long each of those retries waits.
+const BUSY_WAIT: Duration = Duration::from_millis(200);
 
 /// What a 401 says it wants.
 const CHALLENGE: &str = "Bearer realm=\"zeus\", error=\"invalid_token\"";
@@ -70,18 +68,11 @@ pub struct ServerConfig {
    pub ops: Arc<dyn AgentOps>,
    /// The process runtime the listener and its blocking work are spawned on.
    pub rt: tokio::runtime::Handle,
-   /// Where the port walk starts. Zero asks the OS for any free port, which is what a test wants.
-   pub preferred_port: u16,
 }
 
 impl ServerConfig {
    pub fn new(ctx: ZeusCtx, ops: Arc<dyn AgentOps>, rt: tokio::runtime::Handle) -> Self {
-      Self {
-         ctx,
-         ops,
-         rt,
-         preferred_port: PREFERRED_PORT,
-      }
+      Self { ctx, ops, rt }
    }
 }
 
@@ -91,43 +82,31 @@ impl ServerConfig {
 /// be the switch.
 pub struct ServerHandle {
    port: u16,
-   sessions: BridgeSessions,
+   /// The credentials this run minted. The handle shares them so a lock can end them without taking
+   /// the listener down and back up.
+   sessions: Arc<Mutex<Vec<SessionCredential>>>,
+   pairing: Arc<Mutex<Book>>,
    stopping: Arc<AtomicBool>,
    task: Mutex<Option<JoinHandle<()>>>,
-}
-
-/// A cloneable, context-free handle to the per-run bridge credentials and the card that carries them.
-///
-/// The Agents page draws under the context write lock, so it cannot wait for a disk write there and it
-/// must not read the context from the worker. This handle carries exactly what the refresh needs --
-/// the credentials behind their mutex and the card's identity -- and nothing that would re-enter the
-/// frame's lock.
-#[derive(Clone)]
-pub struct BridgeSessions {
-   port: u16,
-   bridge: Arc<Mutex<Vec<BridgeCredential>>>,
-   started_at: u64,
-   version: String,
-   stopping: Arc<AtomicBool>,
 }
 
 impl ServerHandle {
    /// Bind, advertise the port, and start serving.
    pub fn start(config: ServerConfig) -> Result<Self, anyhow::Error> {
-      let listener = bind(config.preferred_port)?;
+      let listener = bind()?;
       let port = listener.local_addr()?.port();
       let started_at = now_secs();
       let version = config.ops.app_info().version;
-      let credentials = bridge_tokens_for(&config.ctx);
-      let tokens = token_map(&credentials);
-      let bridge = Arc::new(Mutex::new(credentials));
+      let nonce = generate_nonce();
 
+      // Nothing in this file is a credential. The card says where the listener is and which run it is;
+      // every credential this process issues lives in `sessions` and dies with the process.
       let card = SessionCard {
          port,
          pid: process::id(),
-         version: version.clone(),
+         version,
          started_at,
-         tokens,
+         nonce: nonce.clone(),
       };
 
       if let Err(e) = write_card(&card) {
@@ -137,20 +116,17 @@ impl ServerHandle {
       }
 
       let stopping = Arc::new(AtomicBool::new(false));
-      let sessions = BridgeSessions {
-         port,
-         bridge: bridge.clone(),
-         started_at,
-         version: version.clone(),
-         stopping: stopping.clone(),
-      };
+      let sessions = Arc::new(Mutex::new(Vec::new()));
+      let pairing = Arc::new(Mutex::new(Book::new()));
       let server = Arc::new(Server {
          ctx: config.ctx,
          ops: config.ops,
          port,
          started_at,
+         nonce,
+         sessions: sessions.clone(),
+         pairing: pairing.clone(),
          rate: RateLimiter::standard(),
-         bridge: bridge.clone(),
          stopping: stopping.clone(),
       });
 
@@ -172,6 +148,7 @@ impl ServerHandle {
       Ok(Self {
          port,
          sessions,
+         pairing,
          stopping,
          task: Mutex::new(Some(task)),
       })
@@ -182,14 +159,33 @@ impl ServerHandle {
       self.port
    }
 
-   /// A cloneable handle for the blocking refresh the Agents page spawns.
-   pub fn bridge_sessions(&self) -> BridgeSessions {
-      self.sessions.clone()
-   }
+   /// Drop every pairing credential this run minted.
+   ///
+   /// The listener stays up — it needs a credential to answer anyone anyway — but a harness holding
+   /// one is refused until a person approves a new window. Called where the vault locks: a credential
+   /// that outlives the wallet being locked is exactly the surprise this design must not have.
+   pub fn end_agent_sessions(&self) {
+      if self.stopping.load(Ordering::SeqCst) {
+         return;
+      }
 
-   /// Synchronous refresh, for tests and callers that are already off the frame.
-   pub fn refresh_bridge_tokens(&self, profiles: &[AgentProfile]) -> Result<(), String> {
-      self.sessions.refresh(profiles)
+      // Reconciled every frame while the vault is locked, so once there is nothing left this must be
+      // silent: it used to write one log line per frame, about two a second at idle.
+      let mut ended = {
+         let mut sessions = self.sessions.lock().unwrap_or_else(|error| error.into_inner());
+         let had = !sessions.is_empty();
+         sessions.clear();
+         had
+      };
+
+      {
+         let mut pairing = self.pairing.lock().unwrap_or_else(|error| error.into_inner());
+         ended |= pairing.clear();
+      }
+
+      if ended {
+         tracing::info!("Zeus agent sessions ended with the vault lock");
+      }
    }
 
    pub fn status(&self) -> ServerStatus {
@@ -216,11 +212,7 @@ impl ServerHandle {
          task.abort();
       }
 
-      // Hold the lock the refresh writes the card under, so a refresh that already passed its stopped
-      // check cannot put the card back after this removal.
-      let _bridge = self.sessions.bridge.lock().unwrap_or_else(|error| error.into_inner());
       remove_card(self.port);
-      drop(_bridge);
 
       tracing::info!(
          "Zeus agent server stopped (was on 127.0.0.1:{})",
@@ -235,71 +227,19 @@ impl Drop for ServerHandle {
    }
 }
 
-impl BridgeSessions {
-   /// Rebuild the per-run bridge credentials from the profiles the caller hands it and rewrite the
-   /// session card.
-   ///
-   /// The caller passes the profiles rather than this handle reading them: the GUI draws the Agents
-   /// page while holding the context write lock, and re-entering that lock here would deadlock the
-   /// frame. Existing credentials are kept, so opening the Agents page or adding a profile does not
-   /// rotate the tokens of bridges that are already running; only a new profile, a deleted one, or a
-   /// profile that was switched off changes the card. The card is rewritten on every call because a
-   /// failed write is retried here rather than waiting for another profile edit; the file is tiny and
-   /// owner-only.
-   pub fn refresh(&self, profiles: &[AgentProfile]) -> Result<(), String> {
-      if self.stopping.load(Ordering::SeqCst) {
-         return Ok(());
-      }
-
-      let mut credentials = self.bridge.lock().unwrap_or_else(|error| error.into_inner());
-      let mut next = Vec::with_capacity(profiles.len());
-
-      for profile in profiles.iter().filter(|profile| profile.enabled) {
-         if let Some(existing) =
-            credentials.iter().find(|credential| credential.profile == profile.id)
-         {
-            next.push(existing.clone());
-            continue;
-         }
-
-         let (token, hash) = generate_token();
-         next.push(BridgeCredential {
-            profile: profile.id.clone(),
-            hash,
-            token: token.as_str().to_owned(),
-         });
-      }
-
-      let tokens = token_map(&next);
-      *credentials = next;
-
-      // The card write is inside the lock so a stop cannot remove the card between this check and the
-      // write; the stop takes the same lock before removing. The lock is also why the HTTP side can
-      // keep authenticating while the blocking task runs: it is released before the return.
-      if self.stopping.load(Ordering::SeqCst) {
-         return Ok(());
-      }
-
-      let card = SessionCard {
-         port: self.port,
-         pid: process::id(),
-         version: self.version.clone(),
-         started_at: self.started_at,
-         tokens,
-      };
-
-      write_card(&card).map_err(|error| error.to_string())
-   }
-}
-
 /// The state one listener shares with its requests.
 struct Server {
    ctx: ZeusCtx,
    ops: Arc<dyn AgentOps>,
    port: u16,
    started_at: u64,
+   nonce: String,
+   /// Credentials this run minted from a pairing approval. Memory only: a restart forgets them, which
+   /// is the point — there is no file to lift one out of.
+   sessions: Arc<Mutex<Vec<SessionCredential>>>,
+   /// Requests waiting for a person to answer, and the answers already given.
+   pairing: Arc<Mutex<Book>>,
    rate: RateLimiter,
-   bridge: Arc<Mutex<Vec<BridgeCredential>>>,
    stopping: Arc<AtomicBool>,
 }
 
@@ -328,14 +268,12 @@ impl Server {
    fn welcome(&self, header: Option<&str>) -> Result<Caller, Rejection> {
       let now = now_secs();
 
-      // Read the store before taking the bridge lock. The GUI holds the context write lock while it
-      // draws the Agents page and then takes the bridge lock to refresh the card; taking the bridge
-      // first and then waiting for the context here would close a cycle between the two locks.
       let store = self.ctx.agent_profiles();
-      let bridge = self.bridge.lock().unwrap_or_else(|error| error.into_inner());
-      let caller = authenticate(&store, bridge.as_slice(), header, now)
+      let sessions = self.sessions.lock().unwrap_or_else(|error| error.into_inner());
+
+      let caller = authenticate(&store, &sessions, header, now)
          .map_err(|error| refuse(Refusal::Anonymous(error)))?;
-      drop(bridge);
+      drop(sessions);
 
       self
          .rate
@@ -458,10 +396,277 @@ fn routes(server: Arc<Server>) -> impl Filter<Extract = (Response,), Error = Inf
       .and(warp::header::optional::<String>("mcp-name"))
       .and(warp::body::content_length_limit(MAX_BODY_BYTES))
       .and(warp::body::json::<Value>())
-      .and(with_server(server))
+      .and(with_server(server.clone()))
       .and_then(handle);
 
-   mcp.with(warp::trace::request()).recover(handle_rejection).map(normalise)
+   // The three unauthenticated requests. A bridge cannot carry a credential before it has one, so
+   // these are the handshake that mints it: `/health` says which run holds the port, `/pair` asks a
+   // person to approve a secret's commitment, and `/pair/claim` exchanges the revealed secret for the
+   // token. None of them reaches a tool.
+   let health = warp::path("health")
+      .and(warp::path::end())
+      .and(warp::get())
+      .and(with_admission(server.clone()))
+      .and(with_server(server.clone()))
+      .map(|server: Arc<Server>| health_reply(&server));
+
+   let pair = warp::path("pair")
+      .and(warp::path::end())
+      .and(warp::post())
+      .and(with_admission(server.clone()))
+      .and(warp::body::content_length_limit(MAX_BODY_BYTES))
+      .and(warp::body::json::<Value>())
+      .and(with_server(server.clone()))
+      .and_then(pair);
+
+   let claim = warp::path("pair")
+      .and(warp::path("claim"))
+      .and(warp::path::end())
+      .and(warp::post())
+      .and(with_admission(server.clone()))
+      .and(warp::body::content_length_limit(MAX_BODY_BYTES))
+      .and(warp::body::json::<Value>())
+      .and(with_server(server.clone()))
+      .and_then(claim);
+
+   mcp.or(health)
+      .or(pair)
+      .or(claim)
+      .with(warp::trace::request())
+      .recover(handle_rejection)
+      .map(normalise)
+}
+
+/// The answer a health probe gets: which run this is, and nothing else.
+fn health_reply(server: &Server) -> Response {
+   json_reply(
+      StatusCode::OK,
+      &json!({"status": "ok", "nonce": server.nonce}),
+   )
+}
+
+/// A pairing request: the profile it wants, the client's name for itself, and the commitment to the
+/// secret only that client holds.
+struct PairRequest {
+   profile: String,
+   label: String,
+   commitment: [u8; 32],
+}
+
+impl PairRequest {
+   fn parse(body: &Value) -> Option<Self> {
+      let profile = body.get("profile")?.as_str()?.to_owned();
+      let label: String = body
+         .get("label")
+         .and_then(Value::as_str)
+         .unwrap_or("an MCP client")
+         .chars()
+         .take(64)
+         .collect();
+      let commitment: [u8; 32] =
+         hex::decode(body.get("commitment")?.as_str()?).ok()?.try_into().ok()?;
+
+      Some(Self {
+         profile,
+         label,
+         commitment,
+      })
+   }
+}
+
+/// The store's key for the profile id a bridge was started with.
+fn profile_id(raw: &str) -> Option<zeus_core::agent::AgentProfileId> {
+   serde_json::from_value(Value::String(raw.to_owned())).ok()
+}
+
+/// Ask a person whether a run may connect, retrying while another prompt holds the screen.
+///
+/// The window is opened off the request: the handler has already answered the bridge by the time this
+/// starts, so a person taking their time never holds the socket.
+async fn confirm_pairing(
+   ops: &dyn AgentOps,
+   profile: &str,
+   client: &str,
+   code: &str,
+) -> PairDecision {
+   for _ in 0..BUSY_RETRIES {
+      let decision = ops.confirm_pairing(profile, client, code).await;
+
+      if decision != PairDecision::Busy {
+         return decision;
+      }
+
+      tokio::time::sleep(BUSY_WAIT).await;
+   }
+
+   PairDecision::Busy
+}
+
+/// `POST /pair`: start, or report, the request a commitment stands for.
+async fn pair(body: Value, server: Arc<Server>) -> Result<Response, Rejection> {
+   // A locked Zeus has no window to raise and nobody to answer it, so it says so at once. Answering
+   // "pending" and letting the bridge wait out its budget is what turned a lock into a 20-second
+   // stall per call with a message telling the harness to go and approve a window that does not exist.
+   let ctx = &server.ctx;
+
+   if !ctx.read(|ctx| ctx.vault_unlocked) || ctx.read(|ctx| ctx.locked) {
+      return Ok(pair_refusal(
+         StatusCode::SERVICE_UNAVAILABLE,
+         "AUTH_LOCKED",
+         "Zeus is locked; unlock it, then call this tool again to approve this connection",
+      ));
+   }
+
+   let Some(request) = PairRequest::parse(&body) else {
+      return Ok(pair_refusal(
+         StatusCode::BAD_REQUEST,
+         "PAIRING_MALFORMED",
+         "a pairing request needs a profile id and a 32-byte commitment in hex",
+      ));
+   };
+
+   let Some(profile) =
+      profile_id(&request.profile).and_then(|id| server.ctx.agent_profiles().profile(&id))
+   else {
+      return Ok(pair_refusal(
+         StatusCode::NOT_FOUND,
+         "PAIRING_UNKNOWN_PROFILE",
+         "no agent profile has that id",
+      ));
+   };
+
+   if !profile.enabled {
+      return Ok(pair_refusal(
+         StatusCode::FORBIDDEN,
+         "AUTH_PROFILE_DISABLED",
+         "that profile is switched off in Zeus",
+      ));
+   }
+
+   let ask = {
+      let mut book = server.pairing.lock().unwrap_or_else(|error| error.into_inner());
+      book.ask(
+         request.commitment,
+         profile.id.clone(),
+         Instant::now(),
+      )
+   };
+
+   if ask.fresh {
+      let ops = server.ops.clone();
+      let task = server.clone();
+      let commitment = request.commitment;
+      let client = request.label;
+      let code = ask.code.clone();
+      let profile_label = profile.label;
+
+      tokio::spawn(async move {
+         let decision = confirm_pairing(ops.as_ref(), &profile_label, &client, &code).await;
+         let mut book = task.pairing.lock().unwrap_or_else(|error| error.into_inner());
+         book.decide(
+            &commitment,
+            decision == PairDecision::Approved,
+            Instant::now(),
+         );
+      });
+   }
+
+   Ok(json_reply(
+      StatusCode::OK,
+      &json!({"state": ask.state.as_str(), "code": ask.code}),
+   ))
+}
+
+/// `POST /pair/claim`: trade the revealed secret for the token its commitment was approved for.
+async fn claim(body: Value, server: Arc<Server>) -> Result<Response, Rejection> {
+   let Some(commitment): Option<[u8; 32]> = body
+      .get("commitment")
+      .and_then(Value::as_str)
+      .and_then(|raw| hex::decode(raw).ok())
+      .and_then(|bytes| bytes.try_into().ok())
+   else {
+      return Ok(pair_refusal(
+         StatusCode::BAD_REQUEST,
+         "PAIRING_MALFORMED",
+         "a claim needs the 32-byte commitment in hex",
+      ));
+   };
+
+   let Some(secret) =
+      body.get("secret").and_then(Value::as_str).and_then(|raw| hex::decode(raw).ok())
+   else {
+      return Ok(pair_refusal(
+         StatusCode::BAD_REQUEST,
+         "PAIRING_MALFORMED",
+         "a claim needs the secret in hex",
+      ));
+   };
+
+   if keccak256(&secret).0 != commitment {
+      return Ok(pair_refusal(
+         StatusCode::UNAUTHORIZED,
+         "PAIRING_BAD_SECRET",
+         "the secret does not hash to the commitment that was approved",
+      ));
+   }
+
+   let profile = {
+      let mut book = server.pairing.lock().unwrap_or_else(|error| error.into_inner());
+      book.take(&commitment, Instant::now())
+   };
+
+   let Some(profile) = profile else {
+      return Ok(pair_refusal(
+         StatusCode::CONFLICT,
+         "PAIRING_NOT_APPROVED",
+         "this commitment has not been approved, or has already been collected",
+      ));
+   };
+
+   let Some(record) = server.ctx.agent_profiles().profile(&profile) else {
+      return Ok(pair_refusal(
+         StatusCode::NOT_FOUND,
+         "PAIRING_UNKNOWN_PROFILE",
+         "the profile was deleted after it was approved",
+      ));
+   };
+
+   if !record.enabled {
+      return Ok(pair_refusal(
+         StatusCode::FORBIDDEN,
+         "AUTH_PROFILE_DISABLED",
+         "that profile is switched off in Zeus",
+      ));
+   }
+
+   let (token, hash) = generate_token();
+   let approved_at = now_secs();
+
+   {
+      let mut sessions = server.sessions.lock().unwrap_or_else(|error| error.into_inner());
+      sessions.push(SessionCredential {
+         profile: profile.clone(),
+         token_hash: hash,
+         label: record.label,
+         approved_at,
+      });
+   }
+
+   Ok(json_reply(
+      StatusCode::OK,
+      &json!({
+         "token": token.as_str(),
+         "profile": profile.to_string(),
+      }),
+   ))
+}
+
+/// A pairing answer in the same shape the transport's other refusals use.
+fn pair_refusal(status: StatusCode, code: &str, message: &str) -> Response {
+   json_reply(
+      status,
+      &json!({"error": {"code": code, "message": message}}),
+   )
 }
 
 /// Collapse the two shapes a reply can take in this module — what the routes produced, and what
@@ -762,34 +967,18 @@ fn loopback_host(host: &str, port: u16) -> bool {
    named && ported
 }
 
-/// Bind the listener, walking down from `preferred` while the port is taken.
-fn bind(preferred: u16) -> Result<std::net::TcpListener, anyhow::Error> {
-   let attempts = if preferred == 0 { 1 } else { PORT_ATTEMPTS };
-   let mut taken = None;
+/// Bind the listener on a loopback port the OS hands out.
+///
+/// The kernel reserves the port in the same call that binds it, so there is no candidate for another
+/// process to take first and no walk to get wrong: a start either has a port or fails for a reason
+/// that is not a collision. The card is what tells a client where it landed.
+fn bind() -> Result<std::net::TcpListener, anyhow::Error> {
+   let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+      .map_err(|e| anyhow::anyhow!("cannot listen on 127.0.0.1: {e}"))?;
 
-   for step in 0..attempts {
-      let port = preferred.saturating_sub(step);
+   listener.set_nonblocking(true)?;
 
-      match std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
-         Ok(listener) => {
-            listener.set_nonblocking(true)?;
-            return Ok(listener);
-         }
-         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => taken = Some(e),
-         Err(e) => {
-            return Err(anyhow::anyhow!(
-               "cannot listen on 127.0.0.1:{port}: {e}"
-            ));
-         }
-      }
-   }
-
-   let lowest = preferred.saturating_sub(attempts.saturating_sub(1));
-
-   Err(anyhow::anyhow!(
-      "no free port on 127.0.0.1 between {lowest} and {preferred}: {}",
-      taken.map(|e| e.to_string()).unwrap_or_default()
-   ))
+   Ok(listener)
 }
 
 /// What the rendezvous file holds.
@@ -802,10 +991,11 @@ struct SessionCard {
    pid: u32,
    version: String,
    started_at: u64,
-   /// One per-run token per enabled profile, keyed by profile id. The stdio bridge reads this rather
-   /// than a static port and long-lived token in its harness config.
+   /// The random name this run gives itself. The bridge asks `/health` for it before it presents a
+   /// token, so a card left behind by a crashed run cannot hand that token to whatever now holds the
+   /// port.
    #[serde(default)]
-   tokens: BTreeMap<String, String>,
+   nonce: String,
 }
 
 /// The part of the session card the stdio bridge reads.
@@ -815,8 +1005,9 @@ struct SessionCard {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BridgeSession {
    pub port: u16,
+   /// The name the listener publishes on `/health`; the bridge compares it before it pairs.
    #[serde(default)]
-   pub tokens: BTreeMap<String, String>,
+   pub nonce: String,
 }
 
 fn card_path() -> Result<PathBuf, anyhow::Error> {
@@ -827,36 +1018,6 @@ fn write_card(card: &SessionCard) -> Result<(), anyhow::Error> {
    ensure_data_dir()?;
    let bytes = serde_json::to_vec_pretty(card)?;
    write_private_atomic(&card_path()?, &bytes)
-}
-
-/// The per-run bridge tokens for every enabled profile.
-fn bridge_tokens_for(ctx: &ZeusCtx) -> Vec<BridgeCredential> {
-   ctx.agent_profiles()
-      .profiles()
-      .into_iter()
-      .filter(|profile| profile.enabled)
-      .map(|profile| {
-         let (token, hash) = generate_token();
-         BridgeCredential {
-            profile: profile.id,
-            hash,
-            token: token.as_str().to_owned(),
-         }
-      })
-      .collect()
-}
-
-/// The card's id-to-token map for one credential set.
-fn token_map(credentials: &[BridgeCredential]) -> BTreeMap<String, String> {
-   credentials
-      .iter()
-      .map(|credential| {
-         (
-            credential.profile.to_string(),
-            credential.token.clone(),
-         )
-      })
-      .collect()
 }
 
 /// Remove the card, if it is this listener's.

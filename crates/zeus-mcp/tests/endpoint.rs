@@ -21,14 +21,14 @@ use zeus_core::agent::{
 };
 use zeus_core::context::PoolError;
 use zeus_core::{AgentEnv, TimeStamp, TransactionRich, WalletInfo, ZeusCtx};
-use zeus_eth::alloy_primitives::{Address, TxHash, U256};
+use zeus_eth::alloy_primitives::{Address, TxHash, U256, hex, keccak256};
 use zeus_eth::currency::ERC20Token;
 use zeus_eth::types::ChainId;
 use zeus_eth::utils::NumericValue;
 use zeus_mcp::protocol::{LEGACY_VERSION, MODERN_VERSION, meta};
 use zeus_mcp::{
-   AgentOps, AppInfo, BinScreen, Handback, NoOps, OpsFuture, PoolRequest, PoolVersion,
-   ServerConfig, ServerHandle, ServerStatus,
+   AgentOps, AppInfo, BinScreen, Handback, NoOps, OpsFuture, PairDecision, PoolRequest,
+   PoolVersion, ServerConfig, ServerHandle, ServerStatus,
 };
 
 /// The one working directory this test binary uses.
@@ -132,12 +132,11 @@ impl Fixture {
       let id = profile.id.clone();
       ctx.agent_profiles().insert(profile);
 
-      let mut config = ServerConfig::new(
+      let config = ServerConfig::new(
          ctx.clone(),
          ops,
          tokio::runtime::Handle::current(),
       );
-      config.preferred_port = 0;
 
       let server = ServerHandle::start(config).expect("the endpoint binds");
       let port = server.port();
@@ -1258,66 +1257,40 @@ async fn the_rate_limit_answers_with_a_wait() {
 }
 
 #[tokio::test]
-async fn two_servers_do_not_fight_over_the_port_and_a_stop_releases_it() {
+async fn two_servers_hold_ports_of_their_own_and_a_stop_releases_one() {
    workspace();
 
    let first = Fixture::start(true);
-   let port = first.port;
+   let second = Fixture::start(true);
+   let port = second.port;
 
-   // The same preferred port, while the first listener holds it, walks to the next one down.
-   let ctx = first.ctx.clone();
-   let mut config = ServerConfig::new(
-      ctx,
-      std::sync::Arc::new(NoOps),
-      tokio::runtime::Handle::current(),
+   assert_eq!(
+      first.server.status(),
+      ServerStatus::Running { port: first.port }
    );
-   config.preferred_port = port;
-
-   let second = ServerHandle::start(config).expect("the walk finds a free port");
-   assert_ne!(second.port(), port);
-
-   // The walk goes down from the port it was asked for, and any other listener of this suite may hold
-   // one of the ports in between, so the guarantee is "below, within the walk", not "exactly one less".
-   assert!(
-      second.port() < port,
-      "{} must be below {port}",
-      second.port()
-   );
-   assert!(
-      port - second.port() <= 8,
-      "{} must be in the walk",
-      second.port()
+   assert_ne!(
+      first.port, port,
+      "two listeners cannot share a port"
    );
 
-   let released = second.port();
-   second.stop();
-   assert_eq!(second.status(), ServerStatus::Stopped);
+   second.server.stop();
+   assert_eq!(second.server.status(), ServerStatus::Stopped);
 
    // Closing the listener is the aborted task's last act, and an abort lands on the runtime's next
-   // pass, so the port can take a tick to come back — but nothing else may hold it.
-   let mut third = None;
+   // pass, so the socket can take a tick to come back — but nothing else may hold it.
+   let mut released = None;
 
    for _ in 0..50 {
-      let mut config = ServerConfig::new(
-         first.ctx.clone(),
-         std::sync::Arc::new(NoOps),
-         tokio::runtime::Handle::current(),
-      );
-      config.preferred_port = released;
-
-      let handle = ServerHandle::start(config).expect("a server starts");
-
-      if handle.port() == released {
-         third = Some(handle);
-         break;
+      match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) {
+         Ok(listener) => {
+            released = Some(listener);
+            break;
+         }
+         Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
       }
-
-      handle.stop();
-      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
    }
 
-   let third = third.expect("the port comes back once the stopped task is dropped");
-   third.stop();
+   let _released = released.expect("the stopped listener releases its port");
 }
 
 /// Test connection is the same handshake a harness performs, exercised against a real endpoint
@@ -2784,6 +2757,8 @@ struct FakeState {
    screen_fails: bool,
    /// The bundler URL the double says the app has stored.
    bundler: Option<String>,
+   /// Whether a pairing window is answered "yes" rather than "this build has no window".
+   pair_approved: bool,
 }
 
 impl FakeOps {
@@ -2882,6 +2857,11 @@ impl FakeOps {
    fn store_bundler(&self, url: &str) {
       self.state.lock().expect("the double").bundler = Some(url.to_owned());
    }
+
+   /// Answer the next pairing window "yes", so a test can drive the approval path a person would.
+   fn approve_pairing(&self) {
+      self.state.lock().expect("the double").pair_approved = true;
+   }
 }
 
 impl AgentOps for FakeOps {
@@ -2889,6 +2869,23 @@ impl AgentOps for FakeOps {
       AppInfo {
          version: "0.0.0-fake".to_owned(),
       }
+   }
+
+   fn confirm_pairing(
+      &self,
+      _profile: &str,
+      _client: &str,
+      _code: &str,
+   ) -> OpsFuture<'_, PairDecision> {
+      let approved = self.state.lock().expect("the double").pair_approved;
+
+      Box::pin(async move {
+         if approved {
+            PairDecision::Approved
+         } else {
+            PairDecision::NoWindow
+         }
+      })
    }
 
    fn bin_screens(&self) -> Vec<BinScreen> {
@@ -4964,4 +4961,298 @@ async fn the_status_says_what_may_leave_each_wallet() {
       "{wallet}"
    );
    assert_eq!(wallet["nfts"]["kind"], "none", "{wallet}");
+}
+
+#[tokio::test]
+async fn the_health_route_identifies_the_run_without_a_credential() {
+   let fixture = Fixture::start(true);
+
+   let reply = request(fixture.port, "GET", "/health", &[], "", Some(0)).await;
+
+   assert_eq!(reply.status, 200);
+
+   let nonce = reply.body.get("nonce").and_then(Value::as_str).expect("the run's nonce");
+
+   assert_eq!(
+      nonce.len(),
+      64,
+      "the nonce is 32 random bytes, hex encoded"
+   );
+   assert!(nonce.chars().all(|digit| digit.is_ascii_hexdigit()));
+
+   // It is not a way in: a page still gets nothing, even for the one route that asks for no token.
+   let browser = request(
+      fixture.port,
+      "GET",
+      "/health",
+      &[("Origin", "https://evil.example")],
+      "",
+      Some(0),
+   )
+   .await;
+
+   assert_eq!(browser.status, 403);
+   assert_eq!(
+      browser.body.pointer("/error/code").and_then(Value::as_str),
+      Some("BROWSER_REQUEST")
+   );
+}
+
+/// A locked Zeus says so at once, instead of letting the bridge wait out its approval budget.
+#[tokio::test]
+async fn a_locked_vault_refuses_the_pairing_request_immediately() {
+   let fixture = Fixture::start(true);
+
+   fixture.ctx.write(|ctx| ctx.locked = true);
+
+   let secret = "55".repeat(32);
+   let commitment = hex::encode(keccak256(hex::decode(&secret).expect("hex")));
+   let pairing = json!({
+      "profile": fixture.profile.to_string(),
+      "label": "tests",
+      "commitment": commitment,
+   })
+   .to_string();
+
+   let reply = request(fixture.port, "POST", "/pair", &[], &pairing, None).await;
+
+   assert_eq!(reply.status, 503);
+   assert_eq!(
+      reply.body.pointer("/error/code").and_then(Value::as_str),
+      Some("AUTH_LOCKED")
+   );
+   assert!(
+      reply
+         .body
+         .pointer("/error/message")
+         .and_then(Value::as_str)
+         .is_some_and(|message| message.contains("unlock")),
+      "{}",
+      reply.body
+   );
+}
+
+/// A lock ends every connection, and the listener keeps answering — with nobody.
+#[tokio::test]
+async fn a_lock_ends_the_sessions_and_the_listener_stays_up() {
+   let fixture = Fixture::start(true);
+
+   // A lock that fires on every reconciled frame must be idempotent and must not take the socket down.
+   fixture.server.end_agent_sessions();
+   fixture.server.end_agent_sessions();
+
+   assert_eq!(
+      fixture.server.status(),
+      ServerStatus::Running { port: fixture.port },
+      "the listener stays up, with nobody to authenticate"
+   );
+
+   let refused = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[(
+         "Authorization",
+         &format!("Bearer {}", fixture.token),
+      )],
+      &call(1, "tools/list", json!({})),
+      None,
+   )
+   .await;
+
+   // The profile's own long-lived token is untouched — a lock ends what a pairing minted, not what the
+   // owner granted in the profile.
+   assert_eq!(refused.status, 200, "{}", refused.body);
+}
+
+#[tokio::test]
+async fn a_pairing_request_no_window_answers_is_refused_before_a_claim() {
+   let fixture = Fixture::start(true);
+
+   let secret = "22".repeat(32);
+   let commitment = hex::encode(keccak256(hex::decode(&secret).expect("hex")));
+
+   let pairing = json!({
+      "profile": fixture.profile.to_string(),
+      "label": "tests",
+      "commitment": commitment,
+   })
+   .to_string();
+
+   let asked = request(fixture.port, "POST", "/pair", &[], &pairing, None).await;
+
+   assert_eq!(asked.status, 200);
+   assert_eq!(
+      asked.body.get("state").and_then(Value::as_str),
+      Some("pending")
+   );
+   assert_eq!(
+      asked.body.get("code").and_then(Value::as_str).map(str::len),
+      Some(19)
+   );
+
+   // NoOps has no window, so the answer is "no": the claim that follows is refused.
+   tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+   let again = request(fixture.port, "POST", "/pair", &[], &pairing, None).await;
+   assert_eq!(
+      again.body.get("state").and_then(Value::as_str),
+      Some("denied")
+   );
+
+   let claim = json!({"commitment": commitment, "secret": secret}).to_string();
+   let refused = request(
+      fixture.port,
+      "POST",
+      "/pair/claim",
+      &[],
+      &claim,
+      None,
+   )
+   .await;
+
+   assert_eq!(refused.status, 409);
+   assert_eq!(
+      refused.body.pointer("/error/code").and_then(Value::as_str),
+      Some("PAIRING_NOT_APPROVED")
+   );
+
+   // A secret that does not hash to the commitment is refused before the approval is consulted.
+   let wrong = json!({"commitment": commitment, "secret": "33".repeat(32)}).to_string();
+   let bad = request(
+      fixture.port,
+      "POST",
+      "/pair/claim",
+      &[],
+      &wrong,
+      None,
+   )
+   .await;
+
+   assert_eq!(bad.status, 401);
+   assert_eq!(
+      bad.body.pointer("/error/code").and_then(Value::as_str),
+      Some("PAIRING_BAD_SECRET")
+   );
+
+   // The pairing routes are not a way round the origin rule either.
+   let browser = request(
+      fixture.port,
+      "POST",
+      "/pair",
+      &[("Origin", "https://evil.example")],
+      &pairing,
+      None,
+   )
+   .await;
+
+   assert_eq!(browser.status, 403);
+}
+
+/// The path a real approval takes: the window says yes, the secret collects one token, and that token
+/// is a credential the endpoint accepts.
+#[tokio::test]
+async fn an_approved_pairing_trades_its_secret_for_a_working_token_once() {
+   let ops = Arc::new(FakeOps::new());
+   ops.approve_pairing();
+
+   let fixture = Fixture::with_port(&[], &[], &[], ops);
+
+   let secret = "44".repeat(32);
+   let commitment = hex::encode(keccak256(hex::decode(&secret).expect("hex")));
+   let pairing = json!({
+      "profile": fixture.profile.to_string(),
+      "label": "tests",
+      "commitment": commitment,
+   })
+   .to_string();
+
+   let asked = request(fixture.port, "POST", "/pair", &[], &pairing, None).await;
+
+   assert_eq!(asked.status, 200);
+   assert_eq!(
+      asked.body.get("state").and_then(Value::as_str),
+      Some("pending")
+   );
+   assert_eq!(
+      asked.body.get("code").and_then(Value::as_str).map(str::len),
+      Some(19),
+      "the person compares a four-group code"
+   );
+
+   // The window is answered off the request, so this is the poll the bridge performs while it waits.
+   let mut state = Value::Null;
+
+   for _ in 0..100 {
+      let reply = request(fixture.port, "POST", "/pair", &[], &pairing, None).await;
+
+      state = reply.body.get("state").cloned().unwrap_or(Value::Null);
+
+      if state.as_str() == Some("approved") {
+         break;
+      }
+
+      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+   }
+
+   assert_eq!(
+      state.as_str(),
+      Some("approved"),
+      "the window was answered yes"
+   );
+
+   let claim = json!({"commitment": commitment, "secret": secret}).to_string();
+   let claimed = request(
+      fixture.port,
+      "POST",
+      "/pair/claim",
+      &[],
+      &claim,
+      None,
+   )
+   .await;
+
+   assert_eq!(claimed.status, 200, "{}", claimed.body);
+
+   let token = claimed
+      .body
+      .get("token")
+      .and_then(Value::as_str)
+      .expect("the collected token")
+      .to_owned();
+
+   // It is a credential, not decoration.
+   let answered = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[("Authorization", &format!("Bearer {token}"))],
+      &call(1, "tools/list", json!({})),
+      None,
+   )
+   .await;
+
+   assert_eq!(answered.status, 200, "{}", answered.body);
+   assert!(
+      answered.body.get("result").is_some(),
+      "{}",
+      answered.body
+   );
+
+   // One collection: the approval is spent, so a replay finds nothing.
+   let again = request(
+      fixture.port,
+      "POST",
+      "/pair/claim",
+      &[],
+      &claim,
+      None,
+   )
+   .await;
+
+   assert_eq!(again.status, 409);
+   assert_eq!(
+      again.body.pointer("/error/code").and_then(Value::as_str),
+      Some("PAIRING_NOT_APPROVED")
+   );
 }

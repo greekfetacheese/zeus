@@ -24,7 +24,7 @@ use crate::core::tx::TransactionRich;
 use crate::gui::ui::settings::SettingsPage;
 use crate::gui::ui::wallet::import::ImportWalletType;
 use serde_json::Value;
-use zeus_mcp::{AgentOps, AppInfo, BinScreen, Handback, OpsFuture, PoolRequest};
+use zeus_mcp::{AgentOps, AppInfo, BinScreen, Handback, OpsFuture, PairDecision, PoolRequest};
 
 /// Zeus's own answer to the edge's port.
 pub struct ZeusOps;
@@ -34,6 +34,28 @@ impl AgentOps for ZeusOps {
       AppInfo {
          version: env!("CARGO_PKG_VERSION").to_owned(),
       }
+   }
+
+   fn confirm_pairing(
+      &self,
+      profile: &str,
+      client: &str,
+      code: &str,
+   ) -> OpsFuture<'_, PairDecision> {
+      let title = format!("Allow {client} to connect as {profile}?");
+      let detail = format!(
+         "Code {code} — approve only if the harness you just started shows this same code."
+      );
+
+      Box::pin(async move {
+         match crate::core::agent::settings::confirm(&title, Some(&detail)).await {
+            Ok(()) => PairDecision::Approved,
+            Err(SettingsError::Rejected) => PairDecision::Denied,
+            Err(SettingsError::Busy) => PairDecision::Busy,
+            Err(SettingsError::TimedOut) => PairDecision::Denied,
+            Err(_) => PairDecision::NoWindow,
+         }
+      })
    }
 
    fn bin_screens(&self) -> Vec<BinScreen> {

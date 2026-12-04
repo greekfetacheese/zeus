@@ -34,12 +34,17 @@ The **bridge** is the connection. The Agents page's **Connect** panel offers a c
 `zeus mcp-bridge --profile <profile-id>`; the snippet carries **no port and no token**, so it does not
 go stale when the listener moves or a credential is rotated.
 
-At launch the bridge reads the owner-only session card `data/mcp.json`, which holds the listener's
-current port and one **per-run** token per enabled profile. It re-reads that card on a connection
-failure or a 401, so it follows the listener when it moves: exactly the model the wallet connector's
-extension uses. The per-run token is minted when the server starts (or when a profile is added) and is
-gone with the process; a stale card can at worst present a token the current listener no longer
-accepts. The profile id in the command is not a secret.
+At launch the bridge reads the session card `data/mcp.json`, which holds the listener's current port
+and the random nonce of the run that wrote it. It asks `GET /health` for that nonce before it sends
+anything, so a card left behind by a crashed Zeus cannot make it hand a secret to whatever now holds the
+port. It then **pairs**: the bridge mints a secret it never sends, sends `keccak256(secret)`, and Zeus
+shows you a code derived from that commitment. **Approve the window only if the harness shows the same
+code.** A yes is traded, once, for a token the listener keeps in memory; the bridge keeps its copy in
+the harness's own state directory (`$XDG_STATE_HOME/zeus/mcp/`, or `%LOCALAPPDATA%\zeus\mcp` on
+Windows — owner-only) beside the run that minted it. Zeus forgets every one of them on restart, and
+locking the vault ends them at once, so the next call asks for a new approval. The card itself is a
+rendezvous — a port and a run name — and carries no credential. The profile id in the command is not a
+secret.
 
 | Harness | Transport | What to paste |
 |---|---|---|

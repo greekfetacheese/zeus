@@ -126,8 +126,6 @@ pub struct AgentsUi {
    /// the profile holds its hash, and this field is the only copy that exists. The bridge does not use
    /// it; it is shown only for a harness that still speaks the legacy HTTP transport.
    token: Option<(AgentProfileId, String)>,
-   /// The profile whose bridge credentials this page has already refreshed into the session card.
-   bridge_refreshed: Option<AgentProfileId>,
    /// What the Rename field holds, and whose name it is editing.
    rename: String,
    rename_for: Option<AgentProfileId>,
@@ -163,7 +161,6 @@ impl AgentsUi {
       self.flush(ctx, handle);
 
       self.token = None;
-      self.bridge_refreshed = None;
       self.confirm_delete = None;
       self.editor.reset();
       self.grants.close();
@@ -313,8 +310,8 @@ impl AgentsUi {
       let profiles = ctx.agent_profiles.profiles();
 
       if profiles.is_empty() {
-         let text = "No agent may connect yet. Create one, grant it something, then paste its token \
-            into the harness that will use it.";
+         let text = "No agent may connect yet. Create one, grant it something, then copy its Connect \
+            command into the harness; the first call asks you to approve it.";
          let label = Label::text(RichText::new(text).size(theme.typography.normal)).wrap();
          ui.add(label);
       }
@@ -367,9 +364,6 @@ impl AgentsUi {
                         // cannot disagree.
                         self.flush(ctx, handle);
                         ctx.agent_profiles.set_enabled(&profile.id, enabled);
-                        // A profile switched back on needs a bridge token in the card before its
-                        // Connect panel is copied; the next profile draw refreshes it.
-                        self.bridge_refreshed = None;
                         // The kill switch is the credential's own flag rather than a draft, so it is
                         // written now, the way a rotation is: a switch that only lives in memory is
                         // released by the next launch.
@@ -493,30 +487,6 @@ impl AgentsUi {
       let renamed = self.identity(profile, theme, ui);
 
       ui.add_space(theme.spacing.md);
-
-      // The bridge command is stable and carries no secret, so the panel is available for every
-      // selected profile, not only in the frame after a token was minted. Refreshing once per profile
-      // visit adds a new profile's per-run token to the card and keeps existing ones unchanged.
-      if self.bridge_refreshed.as_ref() != Some(&profile.id) {
-         if let Some(server) = server.as_ref() {
-            // The page holds the context write lock, so the refresh goes to a blocking thread: card
-            // writing is disk I/O and must never run on the frame. The task gets only the profiles and
-            // a context-free handle; a failure is announced from the worker.
-            let profiles = ctx.agent_profiles.profiles();
-            let sessions = server.bridge_sessions();
-
-            crate::runtime::rt().spawn_blocking(move || {
-               if let Err(error) = sessions.refresh(&profiles) {
-                  tracing::warn!("Could not prepare the bridge session: {error}");
-                  crate::core::ui::announce(&format!(
-                     "Could not prepare the bridge session: {error}"
-                  ));
-               }
-            });
-         }
-
-         self.bridge_refreshed = Some(profile.id.clone());
-      }
 
       let running = server::running(server).is_some();
       let outcome = connect::show(ui, theme, profile.id.as_str(), running);
@@ -860,7 +830,6 @@ impl AgentsUi {
       self.selected = Some(profile.id.clone());
       self.tab = Tab::Profile;
       self.token = None;
-      self.bridge_refreshed = None;
       self.rename_for = None;
       self.notice = Some(
          "Profile created with nothing granted. Copy the Connect command below, then grant what it \

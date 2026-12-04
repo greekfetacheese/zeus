@@ -25,6 +25,19 @@ pub struct AppInfo {
    pub version: String,
 }
 
+/// What a pairing window came back with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairDecision {
+   /// The person said yes; the commitment may now collect its token.
+   Approved,
+   /// The person said no.
+   Denied,
+   /// Another prompt already owned the screen, so this one was never shown.
+   Busy,
+   /// This build has no window to show.
+   NoWindow,
+}
+
 /// One settings screen whose writer lives in the binary.
 ///
 /// The record is built when it is asked for, never cached at install: `settings_list`,
@@ -98,6 +111,23 @@ pub enum Handback {
 pub trait AgentOps: TxFlows {
    /// The running Zeus build.
    fn app_info(&self) -> AppInfo;
+
+   /// Ask the person whether a run may connect as this profile, naming the code that only the run
+   /// which asked can claim.
+   ///
+   /// The answer is the person's alone: a build with no window refuses rather than assuming a yes. A
+   /// [`PairDecision::Busy`] answer is not a refusal — the caller retries while another prompt holds
+   /// the screen — so a pairing that arrives during a transaction window is not lost.
+   fn confirm_pairing(
+      &self,
+      profile: &str,
+      client: &str,
+      code: &str,
+   ) -> OpsFuture<'_, PairDecision> {
+      let _ = (profile, client, code);
+
+      Box::pin(async { PairDecision::NoWindow })
+   }
 
    /// The settings screens this binary writes, with their values read now.
    ///

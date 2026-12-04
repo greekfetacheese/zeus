@@ -209,29 +209,89 @@ impl ZeusApp {
    fn reconcile_agent_server(&mut self) {
       let has_profile = self.ctx.read(|ctx| !ctx.agent_profiles.profiles().is_empty());
 
+      // A locked vault has no agent connections. The listener is left alone — it answers nobody
+      // without a credential — but every credential it minted is dropped here, so a harness that
+      // keeps calling is refused and the next call asks the owner for a new approval. Reconciled from
+      // the frame because every path that locks (the tray, the idle timer, the Lock Now button, a
+      // closing window) ends in this same state, and none of them has a handle to the listener.
+      let locked = self.ctx.read(|ctx| ctx.locked || !ctx.vault_unlocked);
+
+      if locked {
+         SHARED_GUI.read(|gui| {
+            if let Some(server) = gui.agent_server.as_ref() {
+               server.end_agent_sessions();
+            }
+         });
+      }
+
       let running = SHARED_GUI.read(|gui| gui.agent_server.is_some());
 
-      if has_profile && !running {
-         SHARED_GUI.write(|gui| {
-            let handle = gui.ctx.clone();
-
-            match crate::gui::ui::settings::agents::server::start(&handle) {
-               Ok(started) => {
-                  let port = started.port();
-                  gui.agent_server = Some(started);
-                  gui.announce(format!("Agent server listening on port {port}."));
-               }
-               Err(e) => gui.announce(format!("Could not start the agent server: {e}")),
+      // Claim the start under the guard, then do it on a worker: `logic` is the GUI thread, and
+      // binding a listener writes the rendezvous card and opens a socket. The flag is what stops the
+      // next frame from starting a second one while the first is still binding.
+      let start_now = has_profile
+         && !running
+         && SHARED_GUI.write(|gui| {
+            if gui.agent_server.is_some() || gui.agent_server_starting {
+               return false;
             }
 
-            gui.request_repaint();
+            gui.agent_server_starting = true;
+            true
+         });
+
+      if start_now {
+         let ctx = self.ctx.clone();
+
+         crate::runtime::rt().spawn_blocking(move || {
+            let (mut candidate, mut failure) =
+               match crate::gui::ui::settings::agents::server::start(&ctx) {
+                  Ok(handle) => (Some(handle), None),
+                  Err(error) => (None, Some(error)),
+               };
+
+            // A profile may have been deleted while the listener was being bound: an endpoint with
+            // nobody to authenticate is what this bracket exists to avoid.
+            let still_wanted = ctx.read(|ctx| !ctx.agent_profiles.profiles().is_empty());
+
+            let orphaned = SHARED_GUI.write(|gui| {
+               gui.agent_server_starting = false;
+               gui.request_repaint();
+
+               match (candidate.take(), failure.take()) {
+                  (Some(handle), _) if still_wanted => {
+                     let port = handle.port();
+                     gui.agent_server = Some(handle);
+                     gui.announce(format!("Agent server listening on port {port}."));
+                     None
+                  }
+                  (Some(handle), _) => Some(handle),
+                  (None, Some(error)) => {
+                     gui.announce(format!(
+                        "Could not start the agent server: {error}"
+                     ));
+                     None
+                  }
+                  (None, None) => None,
+               }
+            });
+
+            // Stopped out here, still on the worker: dropping the handle unlinks the card.
+            drop(orphaned);
          });
       } else if !has_profile && running {
-         SHARED_GUI.write(|gui| {
-            gui.agent_server = None;
+         let stopped = SHARED_GUI.write(|gui| {
             gui.announce("Agent server stopped.".to_owned());
             gui.request_repaint();
+
+            gui.agent_server.take()
          });
+
+         // The handle's drop aborts the accept loop and removes the card; a worker takes that off the
+         // frame for the same reason the bind happens there.
+         if let Some(stopped) = stopped {
+            crate::runtime::rt().spawn_blocking(move || drop(stopped));
+         }
       }
    }
 
