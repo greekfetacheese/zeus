@@ -468,7 +468,7 @@ impl AgentsUi {
       self.tab = Tab::at(index);
    }
 
-   /// What the agent is: its name and the stable bridge command one harness pastes once.
+   /// What the agent is: its name, the one action that removes it, and the bridge snippet.
    fn profile_tab(
       &mut self,
       profile: &mut AgentProfile,
@@ -478,6 +478,11 @@ impl AgentsUi {
    ) -> bool {
       let renamed = self.identity(profile, theme, ui);
 
+      // Delete belongs to the agent itself, so it sits under the one row that names it rather than at
+      // the foot of a panel that is about connecting a harness.
+      ui.add_space(theme.spacing.sm);
+      self.delete_action(profile, theme, ui);
+
       ui.add_space(theme.spacing.md);
 
       let running = server::running(server).is_some();
@@ -486,9 +491,6 @@ impl AgentsUi {
       if let Some(sentence) = outcome.notice {
          self.notice = Some(sentence);
       }
-
-      ui.add_space(theme.spacing.sm);
-      self.delete_action(profile, theme, ui);
 
       renamed
    }
