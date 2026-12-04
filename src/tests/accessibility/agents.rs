@@ -19,11 +19,7 @@ fn the_agents_page_says_where_the_server_is_and_lists_the_agents() {
    let (ctx, mut gui, zeus) = settings_window();
 
    zeus.write(|zeus| {
-      zeus.agent_profiles.insert(AgentProfile::new(
-         "Claude Code — laptop",
-         [9u8; 32],
-         0,
-      ));
+      zeus.agent_profiles.insert(AgentProfile::new("Claude Code — laptop", 0));
    });
 
    zeus.write(|zeus| {
@@ -80,11 +76,7 @@ fn an_agent_opens_onto_its_own_four_screens() {
    let (ctx, mut gui, zeus) = settings_window();
 
    zeus.write(|zeus| {
-      zeus.agent_profiles.insert(AgentProfile::new(
-         "Claude Code — laptop",
-         [9u8; 32],
-         0,
-      ));
+      zeus.agent_profiles.insert(AgentProfile::new("Claude Code — laptop", 0));
    });
 
    zeus.write(|zeus| {
@@ -116,10 +108,8 @@ fn an_agent_opens_onto_its_own_four_screens() {
    // The Profile screen is the one it opens onto, and the bridge command is what it is about.
    let names = button_names(&nodes);
    assert!(
-      names.contains(&"Rename")
-         && names.contains(&"Rotate HTTP token")
-         && names.contains(&"Delete"),
-      "the profile screen must offer what a credential can have done to it: {names:?}"
+      names.contains(&"Rename") && names.contains(&"Delete"),
+      "the profile screen must offer what can be done to a profile: {names:?}"
    );
 
    // The Wallets screen says there is nothing to grant yet rather than drawing an empty list.
@@ -172,7 +162,7 @@ fn a_pending_change_says_the_window_has_to_close() {
    let (ctx, mut gui, zeus) = settings_window();
 
    zeus.write(|zeus| {
-      zeus.agent_profiles.insert(AgentProfile::new("[CC] — laptop", [9u8; 32], 0));
+      zeus.agent_profiles.insert(AgentProfile::new("[CC] — laptop", 0));
    });
 
    let nodes = open_agent(&ctx, &mut gui, &zeus, "Settings");
@@ -253,8 +243,8 @@ fn creating_an_agent_shows_the_bridge_command() {
 
    let names = button_names(&nodes);
    assert!(
-      names.contains(&"Copy JSON snippet") && names.contains(&"Copy command"),
-      "the bridge command is what a harness copies: {names:?}"
+      names.contains(&"Copy JSON snippet"),
+      "the bridge snippet is what a harness copies: {names:?}"
    );
 
    let words = spoken_text(&nodes);
@@ -274,7 +264,7 @@ fn creating_an_agent_shows_the_bridge_command() {
 fn the_activity_view_says_what_the_credential_did() {
    let (ctx, mut gui, zeus) = settings_window();
 
-   let profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+   let profile = AgentProfile::new("Claude Code — laptop", 0);
 
    zeus.write(|zeus| {
       zeus.agent_profiles.insert(profile.clone());
@@ -400,7 +390,7 @@ fn nothing_on_the_page_overlaps_or_leaves_the_window() {
    let address = Address::repeat_byte(0x42);
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
 
       let grant = profile.wallets.entry(address).or_default();
       grant.enabled = true;
@@ -489,11 +479,7 @@ fn deleting_an_agent_asks_in_a_dialog_over_the_list() {
    let (ctx, mut gui, zeus) = settings_window();
 
    zeus.write(|zeus| {
-      zeus.agent_profiles.insert(AgentProfile::new(
-         "Claude Code — laptop",
-         [9u8; 32],
-         0,
-      ));
+      zeus.agent_profiles.insert(AgentProfile::new("Claude Code — laptop", 0));
    });
 
    zeus.write(|zeus| {
@@ -609,7 +595,7 @@ fn approvals_revoke_is_listed_with_the_writes() {
    let address = Address::repeat_byte(0x11);
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
       profile.wallets.entry(address).or_default().enabled = true;
       zeus.agent_profiles.insert(profile);
       zeus.wallet_info_cache.ordered_vec = vec![wallet("Master Wallet", address)];
@@ -668,7 +654,7 @@ fn the_token_and_nft_scopes_line_up() {
    let address = Address::repeat_byte(0x11);
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
       profile.wallets.entry(address).or_default().enabled = true;
       zeus.agent_profiles.insert(profile);
       zeus.wallet_info_cache.ordered_vec = vec![wallet("Master Wallet", address)];
@@ -743,7 +729,7 @@ fn undelegate_reads_as_a_plain_write() {
    let address = Address::repeat_byte(0x11);
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
       profile.wallets.entry(address).or_default().enabled = true;
       zeus.agent_profiles.insert(profile);
       zeus.wallet_info_cache.ordered_vec = vec![wallet("Master Wallet", address)];
@@ -819,7 +805,7 @@ fn every_agent_row_is_the_same_height() {
       .into_iter()
       .enumerate()
       {
-         let mut profile = AgentProfile::new(name, [index as u8 + 1; 32], 0);
+         let mut profile = AgentProfile::new(name, 0);
          profile.enabled = index != 1;
          zeus.agent_profiles.insert(profile);
       }
@@ -883,7 +869,7 @@ fn the_page_stops_every_agent_in_one_press() {
    let (ctx, mut gui, zeus) = settings_window();
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
       profile.enabled = true;
       zeus.agent_profiles.insert(profile);
    });
@@ -929,7 +915,7 @@ fn the_wallet_grants_are_a_table_with_a_dialog_per_wallet() {
    let second = Address::repeat_byte(0x22);
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
 
       let grant = profile.wallets.entry(first).or_default();
       grant.enabled = true;
@@ -1085,7 +1071,7 @@ fn every_control_on_the_page_is_one_height() {
    let address = Address::repeat_byte(0x11);
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
       profile.wallets.entry(address).or_default().enabled = true;
       zeus.agent_profiles.insert(profile);
       zeus.wallet_info_cache.ordered_vec = vec![wallet("Master Wallet", address)];
@@ -1163,7 +1149,7 @@ fn the_wallet_dialog_fits_and_scrolls() {
    let address = Address::repeat_byte(0x11);
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
 
       let grant = profile.wallets.entry(address).or_default();
       grant.enabled = true;
@@ -1252,11 +1238,7 @@ fn the_limits_are_rails_that_say_what_they_bound() {
    let (ctx, mut gui, zeus) = settings_window();
 
    zeus.write(|zeus| {
-      zeus.agent_profiles.insert(AgentProfile::new(
-         "Claude Code — laptop",
-         [9u8; 32],
-         0,
-      ));
+      zeus.agent_profiles.insert(AgentProfile::new("Claude Code — laptop", 0));
    });
 
    let nodes = open_agent(&ctx, &mut gui, &zeus, "Wallets");
@@ -1324,7 +1306,7 @@ fn a_question_mark_is_beside_the_control_it_explains() {
    let address = Address::repeat_byte(0x11);
 
    zeus.write(|zeus| {
-      let mut profile = AgentProfile::new("Claude Code — laptop", [9u8; 32], 0);
+      let mut profile = AgentProfile::new("Claude Code — laptop", 0);
 
       let grant = profile.wallets.entry(address).or_default();
       grant.enabled = true;
@@ -1384,11 +1366,7 @@ fn a_table_row_holds_its_button() {
    let address = Address::repeat_byte(0x11);
 
    zeus.write(|zeus| {
-      zeus.agent_profiles.insert(AgentProfile::new(
-         "Claude Code — laptop",
-         [9u8; 32],
-         0,
-      ));
+      zeus.agent_profiles.insert(AgentProfile::new("Claude Code — laptop", 0));
       // Two wallets, so the pitch between the two rows is measurable rather than the band's own edge.
       zeus.wallet_info_cache.ordered_vec = vec![
          wallet("Master Wallet", address),
@@ -1434,11 +1412,7 @@ fn the_limits_keep_what_the_user_moves_them_to() {
    let (ctx, mut gui, zeus) = settings_window();
 
    zeus.write(|zeus| {
-      zeus.agent_profiles.insert(AgentProfile::new(
-         "Claude Code — laptop",
-         [9u8; 32],
-         0,
-      ));
+      zeus.agent_profiles.insert(AgentProfile::new("Claude Code — laptop", 0));
    });
 
    let nodes = open_agent(&ctx, &mut gui, &zeus, "Wallets");

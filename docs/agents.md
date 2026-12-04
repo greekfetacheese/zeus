@@ -14,8 +14,7 @@ offers is the credentials, not the socket.
 Settings → Agents.
 
 1. **New agent** mints a profile with nothing granted, and its **Connect** panel shows the stable
-   bridge command. The profile keeps a token hash for the legacy HTTP transport; that token is shown
-   once when rotated, and the bridge does not need it.
+   bridge snippet. A profile is a grant, not a secret: nothing long-lived is minted beside it.
 2. **Grant** what that credential may do. The grant has two halves:
    - the **wallets** it may act for, each with the capabilities it holds and the tokens and NFTs that
      may leave it — the allowlist is the bound, and an empty one allows nothing;
@@ -30,9 +29,9 @@ grant names it, and the refusal says which switch to turn on. No wallet is visib
 
 ## 2. Connecting a harness
 
-The **bridge** is the connection. The Agents page's **Connect** panel offers a command that runs
-`zeus mcp-bridge --profile <profile-id>`; the snippet carries **no port and no token**, so it does not
-go stale when the listener moves or a credential is rotated.
+The **bridge** is the connection. The Agents page's **Connect** panel offers one JSON snippet that runs
+`zeus mcp-bridge --profile <profile-id>`; it carries **no port and no token**, so it does not go stale
+when the listener moves or the harness pairs again.
 
 At launch the bridge reads the session card `data/mcp.json`, which holds the listener's current port
 and the random nonce of the run that wrote it. It asks `GET /health` for that nonce before it sends
@@ -51,13 +50,15 @@ secret.
 | Claude Code | stdio | `claude mcp add --transport stdio zeus -- "<path-to-zeus>" mcp-bridge --profile <profile-id> --session "<path-to-data>/mcp.json"` |
 | Any harness with a JSON config | stdio | `{"mcpServers": {"zeus": {"command": "<path-to-zeus>", "args": ["mcp-bridge", "--profile", "<profile-id>", "--session", "<path-to-data>/mcp.json"]}}}` |
 
-Any harness that speaks MCP over stdio uses the same bridge; only the config shape differs. Adding a
-harness to that table is one row in `src/gui/ui/settings/agents/connect.rs`, not a new screen.
+Any harness that speaks MCP over stdio uses the same bridge. The Connect panel copies the JSON shape,
+because that is the one harnesses write into their own config files; Claude Code's add line is the same
+command typed by hand.
 
-The listener still serves the bridge over loopback HTTP, and the profile's own token still works there
-for a harness that only speaks HTTP — but that transport is tied to the port, so the Connect panel no
-longer offers it. Treat a token as a password for the wallet's grant, and rotate it from the page if
-it leaks; the bridge command does not change.
+The listener still serves this over loopback HTTP, and the only credential it accepts is one a pairing
+minted: a harness that speaks HTTP directly pairs the same way the bridge does, which is why the bridge
+is a stdio wrapper rather than a token in a config. Nothing long-lived is stored, so there is no token
+to paste, rotate or leak — and switching a profile off or deleting it ends every session it holds on the
+next request.
 
 ## 3. What an agent can do
 

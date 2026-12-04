@@ -1564,8 +1564,7 @@ mod tests {
 
    /// A profile granting one wallet the native send capability, in mode, over the one token.
    fn send_grant(wallet: Address, mode: ProfileMode, token: Address) -> AgentProfile {
-      let (_, token_hash) = crate::agent::token::generate();
-      let mut profile = AgentProfile::new("Claude Code - laptop", token_hash, 1_700_000_000);
+      let mut profile = AgentProfile::new("Claude Code - laptop", 1_700_000_000);
       profile.mode = mode;
 
       let mut caps = BTreeSet::new();

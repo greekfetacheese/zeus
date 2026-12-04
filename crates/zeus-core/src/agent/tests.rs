@@ -43,8 +43,7 @@ fn bob() -> Address {
 
 /// A profile with every shape the document can hold: two wallets, both scopes, both allowlists, a screen.
 fn sample_profile() -> AgentProfile {
-   let (_, token_hash) = token::generate();
-   let mut profile = AgentProfile::new("Claude Code — laptop", token_hash, 1_700_000_000);
+   let mut profile = AgentProfile::new("Claude Code — laptop", 1_700_000_000);
    profile.mode = ProfileMode::ConfirmEach;
    profile.export_dir = Some(PathBuf::from("/tmp/zeus-exports"));
 
@@ -94,8 +93,7 @@ fn sample_profile() -> AgentProfile {
 
 #[test]
 fn a_new_profile_grants_nothing_and_offers_the_swap_ui_maximum() {
-   let (_, token_hash) = token::generate();
-   let profile = AgentProfile::new("Claude Code — laptop", token_hash, 0);
+   let profile = AgentProfile::new("Claude Code — laptop", 0);
 
    assert!(
       profile.wallets.is_empty(),
@@ -259,6 +257,28 @@ fn a_grant_written_before_the_guards_loads_with_the_defaults() {
    assert_eq!(
       back.max_transfer_shortfall_bps,
       DEFAULT_MAX_TRANSFER_SHORTFALL_BPS
+   );
+}
+
+/// A grant document written before the token was retired must still load.
+///
+/// The field is simply unknown to this build, and `AgentProfile` does not deny unknown fields, so an
+/// older `agents.json` keeps every grant it carries instead of failing the whole file.
+#[test]
+fn a_grant_written_before_the_token_was_retired_still_loads() {
+   let profile = sample_profile();
+   let mut value = serde_json::to_value(&profile).expect("serialize");
+
+   value.as_object_mut().expect("an object").insert(
+      "token_hash".to_owned(),
+      serde_json::json!("00".repeat(32)),
+   );
+
+   let back: AgentProfile = serde_json::from_value(value).expect("deserialize");
+
+   assert_eq!(
+      back, profile,
+      "the retired field is ignored, not fatal"
    );
 }
 
@@ -664,15 +684,6 @@ fn the_store_keeps_one_profile_per_id_and_sanitises_what_it_takes() {
    );
    assert!(store.set_enabled(&id, true));
    assert_eq!(store.enabled_profiles().len(), 2);
-
-   let (visible, hash) = token::generate();
-   assert!(store.rotate_token(&id, hash));
-   let stored = store.profile(&id).expect("profile");
-   assert!(token::verify(
-      &stored.token_hash,
-      visible.as_str()
-   ));
-   assert!(!token::verify(&stored.token_hash, "zk_other"));
 
    store.mark_used(&id, 1_700_000_500);
    assert_eq!(
@@ -2439,7 +2450,7 @@ async fn a_denied_action_is_said_out_loud_once() {
 fn the_activity_read_is_one_profile_newest_first() {
    let ctx = unlocked();
    let profile = sample_profile();
-   let other = AgentProfile::new("a second credential", [4u8; 32], 0);
+   let other = AgentProfile::new("a second credential", 0);
 
    for (ts, tool) in [(10, "wallet_list"), (20, "tx_send"), (30, "settings_set")] {
       ctx.agent_audit().record(

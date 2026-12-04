@@ -1392,7 +1392,7 @@ mod tests {
 
    /// The credential a sentence is about: its name is what the sentence must say.
    fn agent() -> AgentProfile {
-      AgentProfile::new("Claude Code — laptop", [0u8; 32], 1_700_000_000)
+      AgentProfile::new("Claude Code — laptop", 1_700_000_000)
    }
 
    fn send(token: Option<Address>, amount: U256) -> ExecCall {

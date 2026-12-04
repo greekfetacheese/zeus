@@ -1262,7 +1262,7 @@ mod tests {
    }
 
    fn profile(wallets: &[(Address, &[&str])]) -> AgentProfile {
-      let mut profile = AgentProfile::new("tests", [0u8; 32], 0);
+      let mut profile = AgentProfile::new("tests", 0);
 
       for (address, caps) in wallets {
          let mut grant = WalletGrant {

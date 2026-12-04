@@ -2,11 +2,10 @@
 //!
 //! A harness is configured once with a stable stdio command, not with a URL and a token. The command
 //! runs `zeus mcp-bridge --profile <id>`; the bridge follows the listener's port from the session card
-//! and then pairs, so the first call asks the owner to approve a code. A moving port, a restart or a
-//! rotated credential therefore never makes the copied snippet stale, and there is no secret in it.
+//! and then pairs, so the first call asks the owner to approve a code. A moving port, a restart or a new
+//! pairing therefore never makes the copied snippet stale, and there is no secret in it.
 //!
-//! Two shapes of the same command are drawn because harnesses differ only in where the command goes:
-//! Claude Code's own add line, and the JSON every other harness reads.
+//! One shape is drawn: the JSON every harness reads, which its own config file takes as it stands.
 
 use super::CONTROL;
 use crate::gui::ui::common::section_heading;
@@ -22,7 +21,7 @@ pub struct Outcome {
    pub notice: Option<String>,
 }
 
-/// Draw the bridge command for one profile.
+/// Draw the Connect panel for one profile.
 ///
 /// `running` only colours the status sentence: the command is stable whether the listener is up now or
 /// the harness will start it before Zeus.
@@ -30,9 +29,9 @@ pub fn show(ui: &mut Ui, theme: &Theme, profile: &str, running: bool) -> Outcome
    section_heading(ui, theme.typography.large, "Connect");
 
    let intro = concat!(
-      "Paste one of these into the harness once. It starts the bridge, which reads Zeus's ",
-      "session file as it runs and then asks you to approve a short code in Zeus. There is ",
-      "no port or token in the snippet, so it survives a restart or a moved listener.",
+      "Paste this into the harness once. It starts the bridge, which reads Zeus's session ",
+      "file as it runs and then asks you to approve a short code in Zeus. There is no port ",
+      "or token in the snippet, so it survives a restart or a moved listener.",
    );
    let status = match running {
       true => {
@@ -53,7 +52,6 @@ pub fn show(ui: &mut Ui, theme: &Theme, profile: &str, running: bool) -> Outcome
    let executable = executable();
    let session = session_path();
    let json = fill_json(&executable, profile, &session);
-   let command = fill_command(&executable, profile, &session);
    let mut outcome = Outcome::default();
 
    ui.label(RichText::new("Any harness with a JSON config").size(theme.typography.large));
@@ -65,19 +63,6 @@ pub fn show(ui: &mut Ui, theme: &Theme, profile: &str, running: bool) -> Outcome
    if copy_button(ui, theme, "Copy JSON snippet") {
       ui.ctx().copy_text(json);
       outcome.notice = Some("Bridge snippet copied; no token or port in it.".to_owned());
-   }
-
-   ui.add_space(theme.spacing.md);
-
-   ui.label(RichText::new("Claude Code").size(theme.typography.large));
-   ui.add_space(theme.spacing.sm);
-   plate(ui, theme, &command);
-
-   ui.add_space(theme.spacing.sm);
-
-   if copy_button(ui, theme, "Copy command") {
-      ui.ctx().copy_text(command);
-      outcome.notice = Some("Bridge command copied; no token or port in it.".to_owned());
    }
 
    outcome
@@ -115,14 +100,6 @@ fn fill_json(executable: &str, profile: &str, session: &str) -> String {
    });
 
    serde_json::to_string_pretty(&config).expect("the bridge config is JSON")
-}
-
-/// The Claude Code line.
-fn fill_command(executable: &str, profile: &str, session: &str) -> String {
-   format!(
-      "claude mcp add --transport stdio zeus -- \"{executable}\" mcp-bridge --profile {profile} \
-       --session \"{session}\""
-   )
 }
 
 /// One monospaced plate, the frame telling a reader where the text starts and ends.
@@ -170,25 +147,11 @@ mod tests {
    }
 
    #[test]
-   fn the_command_names_the_bridge_the_profile_and_the_session() {
-      let command = fill_command("/opt/zeus/zeus", PROFILE, SESSION);
+   fn the_snippet_carries_no_port_and_no_token() {
+      let snippet = fill_json("/opt/zeus/zeus", PROFILE, SESSION);
 
-      assert!(command.contains("/opt/zeus/zeus"), "{command}");
-      assert!(command.contains("mcp-bridge"), "{command}");
-      assert!(command.contains(PROFILE), "{command}");
-      assert!(command.contains(SESSION), "{command}");
-      assert!(!command.contains("http"), "{command}");
-   }
-
-   #[test]
-   fn neither_shape_carries_a_port_or_a_token() {
-      let json = fill_json("/opt/zeus/zeus", PROFILE, SESSION);
-      let command = fill_command("/opt/zeus/zeus", PROFILE, SESSION);
-
-      for snippet in [json, command] {
-         assert!(!snippet.contains("127.0.0.1"), "{snippet}");
-         assert!(!snippet.contains("Bearer"), "{snippet}");
-         assert!(!snippet.contains("65502"), "{snippet}");
-      }
+      assert!(!snippet.contains("127.0.0.1"), "{snippet}");
+      assert!(!snippet.contains("Bearer"), "{snippet}");
+      assert!(!snippet.contains("65502"), "{snippet}");
    }
 }

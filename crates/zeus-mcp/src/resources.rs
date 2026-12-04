@@ -133,22 +133,6 @@ pub fn read(call: &Call, uri: &str, modern: bool) -> Result<Value, ProtocolError
    Ok(types::resource_contents(uri, &document, modern))
 }
 
-/// The grant document a model is shown: everything the policy enforces, and not the verifier.
-///
-/// The profile carries a token hash because the store needs it to authenticate the next request; a model
-/// does not, and a hash of its own bearer token is the one field in this document that is credential
-/// material rather than grant. Dropping it keeps "the grant, exactly as enforced" true without handing
-/// the caller the second half of the credential it presented.
-fn public_profile(profile: &AgentProfile) -> Value {
-   let mut document = serde_json::to_value(profile).unwrap_or(Value::Null);
-
-   if let Value::Object(fields) = &mut document {
-      fields.remove("token_hash");
-   }
-
-   document
-}
-
 /// One document served at a fixed URI.
 fn fixed(call: &Call, resource: &Resource) -> Result<Value, ProtocolError> {
    // An ungranted document is answered as unknown rather than empty: whether it exists is itself part of
@@ -163,7 +147,9 @@ fn fixed(call: &Call, resource: &Resource) -> Result<Value, ProtocolError> {
    }
 
    Ok(match resource.uri {
-      "zeus://profile" => public_profile(&call.profile),
+      // A profile is a grant, not a secret: it carries no verifier, so the document is the grant exactly
+      // as enforced, with no credential half to hide.
+      "zeus://profile" => serde_json::to_value(&call.profile).unwrap_or(Value::Null),
       "zeus://wallets" => json!({"wallets": crate::tools::wallet::rows(call)}),
       _ => json!({
          "catalog": catalog(&call.profile),

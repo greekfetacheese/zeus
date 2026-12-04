@@ -14,7 +14,6 @@ pub mod error;
 pub mod limit;
 pub mod ops;
 pub mod pairing;
-pub mod probe;
 pub mod protocol;
 pub mod resources;
 pub mod server;
@@ -33,5 +32,4 @@ pub use error::{ErrorCode, ProtocolError, ToolError};
 pub use ops::{
    AgentOps, AppInfo, BinScreen, Handback, NoOps, OpsFuture, PairDecision, PoolRequest, PoolVersion,
 };
-pub use probe::Report;
 pub use server::{BridgeSession, ServerConfig, ServerHandle, ServerStatus};

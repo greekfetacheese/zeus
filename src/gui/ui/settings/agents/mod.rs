@@ -16,7 +16,7 @@ mod profile_editor;
 pub mod server;
 mod wallet_grants;
 
-use crate::core::agent::{AgentProfile, AgentProfileId, generate_token};
+use crate::core::agent::{AgentProfile, AgentProfileId};
 use crate::core::{ZeusContext, ZeusCtx};
 use crate::gui::Page;
 use crate::gui::ui::common::{q_mark, section_heading};
@@ -70,8 +70,7 @@ const AGENT_FRAME_WIDTH: f32 = 600.0;
 /// Which of an agent's four screens is in front.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
-   /// What the agent is: its name, the stable bridge command, and the legacy HTTP token after a
-   /// rotation.
+   /// What the agent is: its name and the stable bridge command.
    #[default]
    Profile,
    /// What it may do on each wallet.
@@ -122,10 +121,6 @@ pub struct AgentsUi {
    draft: Option<AgentProfile>,
    /// Whether `draft` holds an edit the store has not seen.
    edited: bool,
-   /// The one visible token a rotation minted, with the profile it belongs to. It is never stored:
-   /// the profile holds its hash, and this field is the only copy that exists. The bridge does not use
-   /// it; it is shown only for a harness that still speaks the legacy HTTP transport.
-   token: Option<(AgentProfileId, String)>,
    /// What the Rename field holds, and whose name it is editing.
    rename: String,
    rename_for: Option<AgentProfileId>,
@@ -155,12 +150,11 @@ impl AgentsUi {
       self.page.take()
    }
 
-   /// Called when the window closes: the open agent's edits are written once, and a credential that
-   /// was shown once is not kept on screen.
+   /// Called when the window closes: the open agent's edits are written once, and the questions it left
+   /// open are dropped.
    pub fn close(&mut self, ctx: &mut ZeusContext, handle: &ZeusCtx) {
       self.flush(ctx, handle);
 
-      self.token = None;
       self.confirm_delete = None;
       self.editor.reset();
       self.grants.close();
@@ -221,7 +215,7 @@ impl AgentsUi {
       ui.add_space(theme.spacing.md);
 
       let edited = match self.tab {
-         Tab::Profile => self.profile_tab(ctx, handle, &mut profile, server, theme, ui),
+         Tab::Profile => self.profile_tab(&mut profile, server, theme, ui),
          Tab::Wallets => self.wallets_tab(ctx, &mut profile, theme, ui),
          Tab::Settings => self.settings_tab(&mut profile, theme, ui),
          Tab::Activity => {
@@ -351,7 +345,7 @@ impl AgentsUi {
                      ));
 
                      let off =
-                        "Off means every request that carries this agent's token is refused.";
+                        "Off means every request that carries this agent's credential is refused.";
 
                      ui.ctx().accesskit_node_builder(toggle.id, |node| {
                         node.set_label(format!("{label} may connect"));
@@ -473,12 +467,10 @@ impl AgentsUi {
 
       self.tab = Tab::at(index);
    }
-   /// What the agent is: its name, the stable bridge command, and — after a rotation — the legacy
-   /// HTTP token.
+
+   /// What the agent is: its name and the stable bridge command one harness pastes once.
    fn profile_tab(
       &mut self,
-      ctx: &mut ZeusContext,
-      handle: &ZeusCtx,
       profile: &mut AgentProfile,
       server: &mut Option<ServerHandle>,
       theme: &Theme,
@@ -496,30 +488,7 @@ impl AgentsUi {
       }
 
       ui.add_space(theme.spacing.sm);
-      self.token_actions(ctx, handle, profile, theme, ui);
-
-      // The bridge does not use this token. It is drawn only after a rotation, for a harness that
-      // still speaks the legacy HTTP transport, and Done dismisses the one copy.
-      if let Some((token_for, token)) = self.token.clone()
-         && token_for == profile.id
-      {
-         ui.add_space(theme.spacing.md);
-
-         let text = "Legacy HTTP token (only for a harness that still uses the HTTP URL). The bridge \
-                     command above does not need it.";
-         ui.add(Label::text(RichText::new(text).size(theme.typography.normal)).wrap());
-         ui.add_space(theme.spacing.xs);
-         ui.add(Label::text(RichText::new(token).monospace().size(theme.typography.normal)).wrap());
-         ui.add_space(theme.spacing.xs);
-
-         let done = Button::new(RichText::new("Done").size(theme.typography.normal))
-            .min_size(vec2(90.0, CONTROL))
-            .label_align(Align::Center);
-
-         if ui.add(done).clicked() {
-            self.token = None;
-         }
-      }
+      self.delete_action(profile, theme, ui);
 
       renamed
    }
@@ -597,10 +566,6 @@ impl AgentsUi {
       self.editor.reset();
       self.grants.close();
       self.confirm_delete = None;
-
-      if self.token.as_ref().is_some_and(|(id, _)| id != &profile.id) {
-         self.token = None;
-      }
    }
 
    /// The name field, which is the one thing about a profile that is not a permission.
@@ -662,34 +627,15 @@ impl AgentsUi {
       renamed
    }
 
-   /// Rotate or delete, which are the two things a credential can have done to it.
-   fn token_actions(
-      &mut self,
-      ctx: &mut ZeusContext,
-      handle: &ZeusCtx,
-      profile: &mut AgentProfile,
-      theme: &Theme,
-      ui: &mut Ui,
-   ) {
-      ui.horizontal(|ui| {
-         ui.spacing_mut().item_spacing.x = theme.spacing.sm;
+   /// The one control a profile has: a delete, which asks in a dialog before it takes effect.
+   fn delete_action(&mut self, profile: &AgentProfile, theme: &Theme, ui: &mut Ui) {
+      let delete = Button::new(RichText::new("Delete").size(theme.typography.normal))
+         .min_size(vec2(90.0, CONTROL))
+         .label_align(Align::Center);
 
-         let rotate = Button::new(RichText::new("Rotate HTTP token").size(theme.typography.normal))
-            .min_size(vec2(160.0, CONTROL))
-            .label_align(Align::Center);
-
-         if ui.add(rotate).clicked() {
-            self.rotate(ctx, handle, profile);
-         }
-
-         let delete = Button::new(RichText::new("Delete").size(theme.typography.normal))
-            .min_size(vec2(90.0, CONTROL))
-            .label_align(Align::Center);
-
-         if ui.add(delete).clicked() {
-            self.confirm_delete = Some(profile.id.clone());
-         }
-      });
+      if ui.add(delete).clicked() {
+         self.confirm_delete = Some(profile.id.clone());
+      }
    }
 
    /// The dialog a delete asks in, drawn by the window after its page.
@@ -743,7 +689,7 @@ impl AgentsUi {
                ui.spacing_mut().item_spacing.x = theme.spacing.sm;
 
                let consequence = RichText::new(
-                  "Its token stops working immediately, and everything it was granted is removed.",
+                  "Its credential stops working immediately, and everything it was granted is removed.",
                )
                .size(theme.typography.normal)
                .color(theme.colors.warning);
@@ -816,47 +762,24 @@ impl AgentsUi {
       }
    }
 
-   /// Mint a credential with nothing granted, and show its token once.
+   /// Mint a grant with nothing granted: the profile is the permission, the credential comes from a pairing.
    fn create(&mut self, ctx: &mut ZeusContext, handle: &ZeusCtx) {
       // The edits belong to the agent that is open, not to the one about to be created.
       self.flush(ctx, handle);
 
-      let (_, hash) = generate_token();
       let created_at = TimeStamp::now_as_secs().unwrap_or_default().timestamp();
-      let profile = AgentProfile::new("New agent", hash, created_at);
+      let profile = AgentProfile::new("New agent", created_at);
 
       self.store(ctx, handle, profile.clone());
 
       self.selected = Some(profile.id.clone());
       self.tab = Tab::Profile;
-      self.token = None;
       self.rename_for = None;
       self.notice = Some(
-         "Profile created with nothing granted. Copy the Connect command below, then grant what it \
+         "Profile created with nothing granted. Copy the Connect snippet below, then grant what it \
           may do."
             .to_owned(),
       );
-   }
-
-   fn rotate(&mut self, ctx: &mut ZeusContext, handle: &ZeusCtx, profile: &mut AgentProfile) {
-      let (token, hash) = generate_token();
-
-      if ctx.agent_profiles.rotate_token(&profile.id, hash) {
-         // The rotation is written now, so the draft must carry it: the write on close would
-         // otherwise put the token the server has already refused back into the file.
-         profile.token_hash = hash;
-
-         persist_profiles(handle);
-
-         self.selected = Some(profile.id.clone());
-         self.token = Some((profile.id.clone(), token.as_str().to_owned()));
-         self.tab = Tab::Profile;
-         self.notice = Some(format!(
-            "New HTTP token for {}. The old one no longer works; copy this one now. The bridge \
-             command is unchanged.",
-            profile.label
-         ));
-      }
    }
 
    /// Write the open agent, once, if this session changed it.

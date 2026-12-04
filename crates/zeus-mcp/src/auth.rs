@@ -1,13 +1,15 @@
 //! Who is calling: one bearer token, hashed and compared, then the profile's own switches.
 //!
-//! A profile's token is a credential the app owner mints, and the only thing stored beside the profile
-//! is its hash. A stdio bridge never reads one from disk: it pairs, a person approves the commitment to
-//! a secret only it holds, and the secret is traded for a token that lives in this process alone. So
-//! neither the profile store nor the session card holds anything a disk reader could replay.
+//! The only credential this module accepts is one a pairing minted, and it lives in the listener's memory
+//! alone: a person approves the commitment to a secret only the harness holds, and the secret is traded
+//! for a token. So neither the profile store nor the session card holds anything a disk reader could
+//! replay, and a restart ends every credential.
 //!
-//! Verification is a scan of the stored hashes with a constant-time comparison each: there is no map
-//! from hash to profile, because a hash is not an index anyone else could use. Binding to loopback is
-//! not an authentication boundary, so every request is authenticated.
+//! Verification is a scan of the session hashes with a constant-time comparison each: there is no map
+//! from hash to profile, because a hash is not an index anyone else could use. The profile a session
+//! names is read from the store on every request, so the kill switch and the expiry are the store's
+//! answer rather than the session's. Binding to loopback is not an authentication boundary, so every
+//! request is authenticated.
 
 use std::fmt;
 use zeus_core::agent::{AgentProfile, AgentProfileId, AgentProfileStore, verify_token};
@@ -75,10 +77,12 @@ impl AuthError {
    pub const fn hint(self) -> &'static str {
       match self {
          Self::Missing | Self::Malformed | Self::Unknown => {
-            "Open Settings → Agents → Connect in Zeus and re-copy the bridge command, or the token an HTTP client uses."
+            "Pair the harness with Zeus again: approve the code it shows in Settings → Agents → Connect."
          }
          Self::Disabled => "Turn the profile back on in Settings → Agents in Zeus.",
-         Self::Expired => "Extend or rotate the credential in Settings → Agents in Zeus.",
+         Self::Expired => {
+            "Extend the credential's expiry in Settings → Agents in Zeus, or pair again."
+         }
       }
    }
 }
@@ -91,9 +95,9 @@ impl fmt::Display for AuthError {
 
 /// Resolve the `Authorization` header's token to the profile behind it.
 ///
-/// The profile is read from the store on every request rather than cached: a switch turned off, an
-/// expiry moved forward or a rotated token has to take effect on the next call, and there is no session
-/// that could hold a stale copy.
+/// The profile is read from the store on every request rather than cached: a switch turned off or an
+/// expiry moved forward has to take effect on the next call, and there is no session that could hold a
+/// stale copy of the grant.
 pub(crate) fn authenticate(
    store: &AgentProfileStore,
    sessions: &[SessionCredential],
@@ -102,20 +106,15 @@ pub(crate) fn authenticate(
 ) -> Result<Caller, AuthError> {
    let token = bearer(header)?;
 
-   // A long-lived profile token is the first answer, and a pairing session is the second. The session
-   // names its profile, but its switches are read from the store now: a profile disabled or expired
-   // while the session is alive is refused like any other caller.
-   let profile = store
-      .profiles()
-      .into_iter()
-      .find(|profile| verify_token(&profile.token_hash, token))
-      .or_else(|| {
-         sessions
-            .iter()
-            .find(|session| verify_token(&session.token_hash, token))
-            .and_then(|session| store.profile(&session.profile))
-      })
+   // The session is the only credential there is. It names its profile, but the switches are read from
+   // the store now: a profile disabled or expired while the session is alive is refused like any other
+   // caller, and a deleted one is unknown.
+   let session = sessions
+      .iter()
+      .find(|session| verify_token(&session.token_hash, token))
       .ok_or(AuthError::Unknown)?;
+
+   let profile = store.profile(&session.profile).ok_or(AuthError::Unknown)?;
 
    if !profile.enabled {
       return Err(AuthError::Disabled);
@@ -158,39 +157,46 @@ mod tests {
       (store, profile)
    }
 
-   fn profile_with_token() -> (AgentProfile, String) {
-      let (token, hash) = generate_token();
-      let profile = AgentProfile::new("test", hash, 0);
-      (profile, token.as_str().to_owned())
+   /// A profile with nothing granted: these tests are about the credential, not the switches.
+   fn profile() -> AgentProfile {
+      AgentProfile::new("test", 0)
    }
 
-   #[test]
-   fn a_minted_token_finds_its_profile() {
-      let (profile, token) = profile_with_token();
-      let (store, _) = store_with(profile.clone());
+   /// The session a pairing mints for one profile, and the token it hands the harness once.
+   fn session_for(profile: &AgentProfile) -> (SessionCredential, String) {
+      let (token, hash) = generate_token();
 
-      let caller = authenticate(
-         &store,
-         &[],
-         Some(&format!("Bearer {}", token.as_str())),
-         10,
+      (
+         SessionCredential {
+            profile: profile.id.clone(),
+            token_hash: hash,
+            label: "a harness".to_owned(),
+            approved_at: 1,
+         },
+         token.as_str().to_owned(),
       )
-      .expect("the token");
-      assert_eq!(caller.profile.id, profile.id);
    }
 
    #[test]
    fn the_scheme_is_case_insensitive_and_the_token_is_trimmed() {
-      let (profile, token) = profile_with_token();
-      let (store, _) = store_with(profile);
+      let profile = profile();
+      let (store, _) = store_with(profile.clone());
+      let (session, token) = session_for(&profile);
 
-      assert!(authenticate(&store, &[], Some(&format!("bearer {token} ")), 10).is_ok());
+      assert!(
+         authenticate(
+            &store,
+            &[session],
+            Some(&format!("bearer {token} ")),
+            10
+         )
+         .is_ok()
+      );
    }
 
    #[test]
    fn a_wrong_token_is_unknown_and_a_missing_one_is_missing() {
-      let (profile, _) = profile_with_token();
-      let (store, _) = store_with(profile);
+      let (store, _) = store_with(profile());
 
       assert_eq!(
          authenticate(&store, &[], None, 10).err(),
@@ -212,23 +218,9 @@ mod tests {
       );
    }
 
-   fn session_for(profile: &AgentProfile) -> (SessionCredential, String) {
-      let (token, hash) = generate_token();
-
-      (
-         SessionCredential {
-            profile: profile.id.clone(),
-            token_hash: hash,
-            label: "a harness".to_owned(),
-            approved_at: 1,
-         },
-         token.as_str().to_owned(),
-      )
-   }
-
    #[test]
    fn a_pairing_session_finds_the_profile_it_was_minted_for() {
-      let (profile, _) = profile_with_token();
+      let profile = profile();
       let (store, _) = store_with(profile.clone());
       let (session, token) = session_for(&profile);
 
@@ -244,7 +236,7 @@ mod tests {
 
    #[test]
    fn a_pairing_session_does_not_revive_a_disabled_profile() {
-      let (mut profile, _) = profile_with_token();
+      let mut profile = profile();
       profile.enabled = false;
       let (store, _) = store_with(profile.clone());
       let (session, token) = session_for(&profile);
@@ -263,7 +255,7 @@ mod tests {
 
    #[test]
    fn a_pairing_session_for_a_deleted_profile_is_unknown() {
-      let (profile, _) = profile_with_token();
+      let profile = profile();
       let (store, _) = store_with(profile.clone());
       let (session, token) = session_for(&profile);
       store.remove(&profile.id);
@@ -282,15 +274,16 @@ mod tests {
 
    #[test]
    fn a_disabled_profile_and_an_expired_credential_are_told_apart() {
-      let (mut profile, token) = profile_with_token();
+      let mut profile = profile();
       profile.enabled = false;
       let (store, _) = store_with(profile.clone());
+      let (session, token) = session_for(&profile);
 
       assert_eq!(
          authenticate(
             &store,
-            &[],
-            Some(&format!("Bearer {}", token.as_str())),
+            std::slice::from_ref(&session),
+            Some(&format!("Bearer {token}")),
             10
          )
          .err(),
@@ -304,8 +297,8 @@ mod tests {
       assert_eq!(
          authenticate(
             &store,
-            &[],
-            Some(&format!("Bearer {}", token.as_str())),
+            &[session],
+            Some(&format!("Bearer {token}")),
             10
          )
          .err(),

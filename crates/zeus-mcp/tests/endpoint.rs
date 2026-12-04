@@ -58,32 +58,37 @@ struct Fixture {
 
 impl Fixture {
    /// A server on an ephemeral port, with one credential that may or may not read the wallet list.
-   fn start(read_granted: bool) -> Self {
+   async fn start(read_granted: bool) -> Self {
       if read_granted {
-         Self::with(&[], &["settings.wallets.read"])
+         Self::with(&[], &["settings.wallets.read"]).await
       } else {
-         Self::with(&[], &[])
+         Self::with(&[], &[]).await
       }
    }
 
    /// A server whose one profile holds exactly `caps` on its wallet and `screens` on the app.
-   fn with(caps: &[&str], screens: &[&str]) -> Self {
-      Self::with_writes(caps, screens, &[])
+   async fn with(caps: &[&str], screens: &[&str]) -> Self {
+      Self::with_writes(caps, screens, &[]).await
    }
 
    /// A server whose profile also holds these screen writes.
    ///
    /// A screen named in both lists is read and written; one named only in `writes` is written and not
    /// read, which is the grant a write-only profile holds.
-   fn with_writes(caps: &[&str], screens: &[&str], writes: &[&str]) -> Self {
-      Self::with_port(caps, screens, writes, Arc::new(NoOps))
+   async fn with_writes(caps: &[&str], screens: &[&str], writes: &[&str]) -> Self {
+      Self::with_port(caps, screens, writes, Arc::new(PairingOps)).await
    }
 
    /// A server over the port it is given, so the binary's own screens can be tested.
    ///
    /// The real three are typed in the binary crate, which this one cannot name; the port is the seam, and
    /// the double below is the other side of it.
-   fn with_port(caps: &[&str], screens: &[&str], writes: &[&str], ops: Arc<dyn AgentOps>) -> Self {
+   async fn with_port(
+      caps: &[&str],
+      screens: &[&str],
+      writes: &[&str],
+      ops: Arc<dyn AgentOps>,
+   ) -> Self {
       workspace();
 
       let ctx = ZeusCtx::new(tokio::runtime::Handle::current());
@@ -101,8 +106,7 @@ impl Fixture {
          ctx.wallet_info_cache.ordered_vec.push(info);
       });
 
-      let (token, hash) = zeus_core::agent::generate_token();
-      let mut profile = AgentProfile::new("test harness", hash, 0);
+      let mut profile = AgentProfile::new("test harness", 0);
 
       for screen in screens {
          profile.screens.insert(
@@ -141,11 +145,15 @@ impl Fixture {
       let server = ServerHandle::start(config).expect("the endpoint binds");
       let port = server.port();
 
+      // A profile is a grant, not a secret, so the fixture pairs for the credential a harness would
+      // present. A double with no window never approves, and the test that uses one asserts the refusal.
+      let token = pair(port, &id).await.unwrap_or_default();
+
       Self {
          ctx,
          server,
          port,
-         token: token.as_str().to_owned(),
+         token,
          profile: id,
       }
    }
@@ -186,6 +194,86 @@ impl Drop for Fixture {
    fn drop(&mut self) {
       self.server.stop();
    }
+}
+
+/// The binary's own port, as a double: it answers a pairing window the way the app does.
+///
+/// Everything else is [`NoOps`], deliberately: a flow this crate cannot run keeps refusing exactly as it
+/// does there, or a test that relies on one would pass for the wrong reason.
+struct PairingOps;
+
+/// The money flows refuse through [`TxFlows`]'s own defaults, as [`NoOps`] does: there is none to run.
+impl TxFlows for PairingOps {}
+
+impl AgentOps for PairingOps {
+   fn app_info(&self) -> AppInfo {
+      AppInfo {
+         version: "0.0.0-test".to_owned(),
+      }
+   }
+
+   fn confirm_pairing(
+      &self,
+      _profile: &str,
+      _client: &str,
+      _code: &str,
+   ) -> OpsFuture<'_, PairDecision> {
+      Box::pin(async { PairDecision::Approved })
+   }
+}
+
+/// The harness half of a pairing: a fresh secret, and the commitment Zeus is asked to approve.
+fn pairing_secret() -> (String, [u8; 32]) {
+   let secret = zeus_core::agent::generate_nonce();
+   let commitment = keccak256(hex::decode(&secret).expect("hex")).0;
+
+   (secret, commitment)
+}
+
+/// Pair a harness with a listener the way `zeus mcp-bridge` does, and collect its token.
+///
+/// Best effort on purpose: a double with no window refuses, and the one test that uses it asserts the
+/// refusal rather than the credential.
+async fn pair(port: u16, profile: &AgentProfileId) -> Option<String> {
+   let (secret, commitment) = pairing_secret();
+   let commitment = hex::encode(commitment);
+
+   let pairing = json!({
+      "profile": profile.to_string(),
+      "label": "tests",
+      "commitment": commitment,
+   })
+   .to_string();
+
+   let asked = request(port, "POST", "/pair", &[], &pairing, None).await;
+
+   if asked.body.get("state").and_then(Value::as_str) != Some("pending") {
+      return None;
+   }
+
+   // The window is answered off the request, so this is the poll the bridge performs while it waits.
+   let mut state = None;
+
+   for _ in 0..100 {
+      let reply = request(port, "POST", "/pair", &[], &pairing, None).await;
+
+      state = reply.body.get("state").and_then(Value::as_str).map(str::to_owned);
+
+      if state.as_deref() != Some("pending") {
+         break;
+      }
+
+      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+   }
+
+   if state.as_deref() != Some("approved") {
+      return None;
+   }
+
+   let claim = json!({"commitment": commitment, "secret": secret}).to_string();
+   let claimed = request(port, "POST", "/pair/claim", &[], &claim, None).await;
+
+   claimed.body.get("token").and_then(Value::as_str).map(str::to_owned)
 }
 
 /// One answer, as the wire carried it.
@@ -293,7 +381,7 @@ fn modern_meta() -> Value {
 
 #[tokio::test]
 async fn a_request_without_a_credential_is_unauthorized() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -315,7 +403,7 @@ async fn a_request_without_a_credential_is_unauthorized() {
 
 #[tokio::test]
 async fn a_wrong_token_is_unauthorized() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -336,7 +424,7 @@ async fn a_wrong_token_is_unauthorized() {
 
 #[tokio::test]
 async fn a_browser_origin_is_forbidden() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -363,7 +451,7 @@ async fn a_browser_origin_is_forbidden() {
 
 #[tokio::test]
 async fn a_rebound_host_is_forbidden() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -390,7 +478,7 @@ async fn a_rebound_host_is_forbidden() {
 
 #[tokio::test]
 async fn a_body_over_the_ceiling_is_refused_before_it_is_read() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -411,7 +499,7 @@ async fn a_body_over_the_ceiling_is_refused_before_it_is_read() {
 
 #[tokio::test]
 async fn an_unknown_path_is_a_json_rpc_404() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -436,7 +524,7 @@ async fn an_unknown_path_is_a_json_rpc_404() {
 
 #[tokio::test]
 async fn a_get_on_the_endpoint_is_method_not_allowed() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(fixture.port, "GET", "/mcp", &[], "", None).await;
 
@@ -446,7 +534,7 @@ async fn a_get_on_the_endpoint_is_method_not_allowed() {
 
 #[tokio::test]
 async fn the_handshake_echoes_the_revision_the_client_asked_for() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
    let auth = format!("Bearer {}", fixture.token);
 
    // Every revision this build speaks is answered with itself: they are supersets of one another, so
@@ -497,7 +585,7 @@ async fn the_handshake_echoes_the_revision_the_client_asked_for() {
 async fn the_legacy_handshake_then_a_tool_call_reads_the_wallets() {
    // The wallet list is a screen grant and one wallet's own row is per wallet, so a profile that reads
    // both holds the two capabilities that surface needs.
-   let fixture = Fixture::with(&["wallet.read.names"], &["settings.wallets.read"]);
+   let fixture = Fixture::with(&["wallet.read.names"], &["settings.wallets.read"]).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let initialize = request(
@@ -613,7 +701,7 @@ async fn the_legacy_handshake_then_a_tool_call_reads_the_wallets() {
 
 #[tokio::test]
 async fn the_modern_era_discovers_and_calls_with_per_request_metadata() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let discover = request(
@@ -686,7 +774,7 @@ async fn the_modern_era_discovers_and_calls_with_per_request_metadata() {
 
 #[tokio::test]
 async fn an_unknown_revision_is_a_400_that_names_what_is_supported() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -719,7 +807,7 @@ async fn an_unknown_revision_is_a_400_that_names_what_is_supported() {
 
 #[tokio::test]
 async fn a_header_that_disagrees_with_the_body_is_a_400() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -748,7 +836,7 @@ async fn a_header_that_disagrees_with_the_body_is_a_400() {
 
 #[tokio::test]
 async fn a_disabled_profile_is_refused_on_the_next_request() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let before = request(
@@ -784,7 +872,7 @@ async fn a_disabled_profile_is_refused_on_the_next_request() {
 
 #[tokio::test]
 async fn the_grant_decides_which_tools_exist_and_which_calls_run() {
-   let fixture = Fixture::start(false);
+   let fixture = Fixture::start(false).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let list = request(
@@ -862,7 +950,7 @@ async fn the_grant_decides_which_tools_exist_and_which_calls_run() {
 /// A shield's two destinations are two switches, and neither one opens the other.
 #[tokio::test]
 async fn shielding_into_another_zk_address_is_its_own_switch() {
-   let fixture = Fixture::with(&["wallet.write.shield"], &[]);
+   let fixture = Fixture::with(&["wallet.write.shield"], &[]).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let list = request(
@@ -948,7 +1036,7 @@ async fn shielding_into_another_zk_address_is_its_own_switch() {
 
 #[tokio::test]
 async fn an_unknown_tool_is_a_protocol_error_rather_than_a_tool_error() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -976,7 +1064,7 @@ async fn an_unknown_tool_is_a_protocol_error_rather_than_a_tool_error() {
 
 #[tokio::test]
 async fn a_notification_is_accepted_without_an_answer() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -997,7 +1085,7 @@ async fn a_notification_is_accepted_without_an_answer() {
 
 #[tokio::test]
 async fn the_resources_follow_the_grant() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let list = request(
@@ -1065,7 +1153,7 @@ async fn the_resources_follow_the_grant() {
 
 #[tokio::test]
 async fn a_legacy_ping_answers_and_a_modern_one_does_not() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let legacy = request(
@@ -1100,7 +1188,7 @@ async fn a_legacy_ping_answers_and_a_modern_one_does_not() {
 
 #[tokio::test]
 async fn a_stopped_server_refuses_on_a_connection_it_already_had() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
    let auth = format!("Bearer {}", fixture.token);
 
    // A harness that keeps its connection alive is the one case a stop cannot answer by closing the
@@ -1188,7 +1276,7 @@ fn head_end(buffer: &[u8]) -> Option<usize> {
 
 #[tokio::test]
 async fn a_malformed_body_is_a_parse_error() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(
       fixture.port,
@@ -1209,7 +1297,7 @@ async fn a_malformed_body_is_a_parse_error() {
 
 #[tokio::test]
 async fn the_rate_limit_answers_with_a_wait() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let mut refused = None;
@@ -1235,19 +1323,16 @@ async fn the_rate_limit_answers_with_a_wait() {
    assert_eq!(refused.header("retry-after"), Some("1"));
    assert!(refused.body.pointer("/error/retry_after_ms").and_then(Value::as_u64).is_some());
 
-   // The budget is per credential, so a fresh profile still has its own.
-   let (token, hash) = zeus_core::agent::generate_token();
-   let other = AgentProfile::new("second harness", hash, 0);
-   fixture.store().insert(other);
+   // The budget is per credential, so a second harness that pairs still has its own.
+   let other = AgentProfile::new("second harness", 0);
+   fixture.store().insert(other.clone());
+   let token = pair(fixture.port, &other.id).await.expect("the second harness pairs");
 
    let reply = request(
       fixture.port,
       "POST",
       "/mcp",
-      &[(
-         "Authorization",
-         &format!("Bearer {}", token.as_str()),
-      )],
+      &[("Authorization", &format!("Bearer {token}"))],
       &call(1, "tools/list", json!({})),
       None,
    )
@@ -1260,8 +1345,8 @@ async fn the_rate_limit_answers_with_a_wait() {
 async fn two_servers_hold_ports_of_their_own_and_a_stop_releases_one() {
    workspace();
 
-   let first = Fixture::start(true);
-   let second = Fixture::start(true);
+   let first = Fixture::start(true).await;
+   let second = Fixture::start(true).await;
    let port = second.port;
 
    assert_eq!(
@@ -1291,39 +1376,6 @@ async fn two_servers_hold_ports_of_their_own_and_a_stop_releases_one() {
    }
 
    let _released = released.expect("the stopped listener releases its port");
-}
-
-/// Test connection is the same handshake a harness performs, exercised against a real endpoint
-/// rather than a mock: the probe must see the server's name and the tools the grant exposes.
-#[tokio::test]
-async fn the_probe_performs_the_handshake_the_connect_panel_offers() {
-   let fixture = Fixture::start(true);
-   let port = fixture.port;
-   let token = fixture.token.clone();
-
-   let report = tokio::task::spawn_blocking(move || zeus_mcp::probe::probe(port, &token))
-      .await
-      .expect("the probe task must finish")
-      .expect("the probe must complete initialize and tools/list");
-
-   assert_eq!(report.server, "zeus");
-   assert!(
-      !report.version.is_empty(),
-      "the report must carry the server's version"
-   );
-   assert!(
-      report.tools >= 2,
-      "the grant lists at least the two meta tools: {report:?}"
-   );
-
-   let port = fixture.port;
-
-   let refused = tokio::task::spawn_blocking(move || zeus_mcp::probe::probe(port, "zk_wrong"))
-      .await
-      .expect("the probe task must finish")
-      .expect_err("a token that matches no profile must be refused");
-
-   assert!(refused.contains("refused the token"), "{refused}");
 }
 
 /// The read capabilities the fixture's one wallet can hold.
@@ -1407,7 +1459,7 @@ async fn the_read_surface_is_scoped_to_the_grant() {
    // A profile with nothing granted sees the two meta tools and the four settings tools — no wallet
    // tool, because the wallet read is itself a grant. The settings surface is listed anyway: which
    // screen a call names is the argument's answer, so it cannot be scoped by a static capability.
-   let bare = Fixture::with(&[], &[]);
+   let bare = Fixture::with(&[], &[]).await;
    let list = request(
       bare.port,
       "POST",
@@ -1433,7 +1485,7 @@ async fn the_read_surface_is_scoped_to_the_grant() {
 
    // Granted everything the read surface needs, it is the whole surface. `settings_set` is in it
    // because a settings call names its screen as an argument, and it still refuses per screen.
-   let fixture = Fixture::with(READ_CAPS, READ_SCREENS);
+   let fixture = Fixture::with(READ_CAPS, READ_SCREENS).await;
    let list = request(
       fixture.port,
       "POST",
@@ -1477,7 +1529,7 @@ async fn the_read_surface_is_scoped_to_the_grant() {
 
 #[tokio::test]
 async fn every_read_tool_answers_for_a_granted_profile() {
-   let fixture = Fixture::with(READ_CAPS, READ_SCREENS);
+   let fixture = Fixture::with(READ_CAPS, READ_SCREENS).await;
    let address: Address = WALLET.parse().expect("the fixture's address");
 
    // One recorded transaction, so the history tools answer a row rather than an empty shape.
@@ -1593,13 +1645,13 @@ async fn every_read_tool_answers_for_a_granted_profile() {
 
 #[tokio::test]
 async fn the_activity_tool_answers_its_own_credential_and_nobody_else_s() {
-   let fixture = Fixture::with(&[], &[]);
+   let fixture = Fixture::with(&[], &[]).await;
 
    // One refusal this credential caused, and one entry another credential recorded.
    let refused = call_tool(&fixture, "wallet_list", json!({})).await;
    assert_eq!(error_code(&refused), Some("NOT_GRANTED"));
 
-   let other = AgentProfile::new("another harness", [7u8; 32], 0);
+   let other = AgentProfile::new("another harness", 0);
    fixture.ctx.agent_audit().record(AuditEntry::new(
       &other,
       "tx_send",
@@ -1635,7 +1687,7 @@ async fn the_activity_tool_answers_its_own_credential_and_nobody_else_s() {
 
 #[tokio::test]
 async fn a_read_tool_without_its_capability_names_the_switch() {
-   let fixture = Fixture::with(&[], &["settings.wallets.read"]);
+   let fixture = Fixture::with(&[], &["settings.wallets.read"]).await;
 
    let reply = call_tool(
       &fixture,
@@ -1664,7 +1716,7 @@ async fn a_read_tool_without_its_capability_names_the_switch() {
 
 #[tokio::test]
 async fn a_token_no_portfolio_tracks_still_answers_its_balance() {
-   let fixture = Fixture::with(READ_CAPS, READ_SCREENS);
+   let fixture = Fixture::with(READ_CAPS, READ_SCREENS).await;
    let owner: Address = WALLET.parse().expect("the fixture's address");
 
    let token = ERC20Token::from_components(
@@ -1742,7 +1794,7 @@ async fn a_token_no_portfolio_tracks_still_answers_its_balance() {
 
 #[tokio::test]
 async fn a_token_is_added_to_a_portfolio_and_to_the_list_it_is_read_through() {
-   let fixture = Fixture::with(&["wallet.write.portfolio"], &[]);
+   let fixture = Fixture::with(&["wallet.write.portfolio"], &[]).await;
    fixture.with_wallet_state_key();
 
    let owner: Address = WALLET.parse().expect("the fixture's address");
@@ -1819,7 +1871,7 @@ async fn a_token_is_added_to_a_portfolio_and_to_the_list_it_is_read_through() {
 
 #[tokio::test]
 async fn a_token_is_added_to_the_list_without_touching_a_wallet() {
-   let fixture = Fixture::with_writes(&[], &[], &["settings.currencies.write"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.currencies.write"]).await;
    fixture.with_wallet_state_key();
 
    let owner: Address = WALLET.parse().expect("the fixture's address");
@@ -1887,7 +1939,7 @@ async fn a_token_is_added_to_the_list_without_touching_a_wallet() {
 
 #[tokio::test]
 async fn the_token_tools_are_refused_without_their_own_switch() {
-   let fixture = Fixture::with(&[], &[]);
+   let fixture = Fixture::with(&[], &[]).await;
    let token = "0x00000000000000000000000000000000000000a1";
 
    for (name, arguments) in [
@@ -1918,7 +1970,7 @@ async fn the_token_tools_are_refused_without_their_own_switch() {
 
 #[tokio::test]
 async fn an_ungranted_wallet_is_not_found_on_the_global_tools() {
-   let fixture = Fixture::with(&[], &["settings.wallets.read"]);
+   let fixture = Fixture::with(&[], &["settings.wallets.read"]).await;
 
    let reply = call_tool(
       &fixture,
@@ -1940,7 +1992,7 @@ async fn an_ungranted_wallet_is_not_found_on_the_global_tools() {
 
 #[tokio::test]
 async fn a_locked_vault_refuses_every_tool_but_status() {
-   let fixture = Fixture::with(READ_CAPS, READ_SCREENS);
+   let fixture = Fixture::with(READ_CAPS, READ_SCREENS).await;
 
    // The auto-lock timer fired: the server is still up, and every read and every write is refused.
    fixture.ctx.write(|ctx| ctx.locked = true);
@@ -1992,7 +2044,7 @@ async fn a_locked_vault_refuses_every_tool_but_status() {
 
 #[tokio::test]
 async fn a_settings_screen_needs_its_own_switch() {
-   let fixture = Fixture::with(&[], &["settings.wallets.read"]);
+   let fixture = Fixture::with(&[], &["settings.wallets.read"]).await;
 
    let refused = call_tool(
       &fixture,
@@ -2019,7 +2071,8 @@ async fn a_settings_write_lands_and_is_audited() {
       &[],
       &["settings.general.read"],
       &["settings.general.write"],
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -2069,7 +2122,8 @@ async fn a_settings_write_that_changes_nothing_says_so() {
       &[],
       &["settings.general.read"],
       &["settings.general.write"],
-   );
+   )
+   .await;
 
    // The store behind this screen is the workspace's own file, so the test reads what is there and writes
    // the other value: which one it starts on depends on the order the suite runs in.
@@ -2135,7 +2189,7 @@ async fn a_settings_write_that_changes_nothing_says_so() {
 
 #[tokio::test]
 async fn a_settings_write_needs_its_own_switch() {
-   let fixture = Fixture::with(&[], &["settings.general.read"]);
+   let fixture = Fixture::with(&[], &["settings.general.read"]).await;
 
    let reply = call_tool(
       &fixture,
@@ -2164,7 +2218,8 @@ async fn a_patch_field_the_screen_does_not_have_is_a_validation_error() {
       &[],
       &["settings.general.read"],
       &["settings.general.write"],
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -2190,7 +2245,8 @@ async fn a_runtime_field_names_the_call_it_belongs_to() {
       &[],
       &["settings.security.read"],
       &["settings.security.write"],
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -2216,7 +2272,8 @@ async fn a_screen_with_no_writer_is_refused_as_read_only() {
       &[],
       &["settings.pools.read"],
       &["settings.pools.write"],
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -2252,7 +2309,7 @@ async fn a_screen_with_no_writer_is_refused_as_read_only() {
 
 #[tokio::test]
 async fn a_settings_description_names_the_fields_an_agent_may_not_write() {
-   let fixture = Fixture::with(&[], &["settings.general.read"]);
+   let fixture = Fixture::with(&[], &["settings.general.read"]).await;
 
    let reply = call_tool(
       &fixture,
@@ -2292,7 +2349,7 @@ async fn a_settings_description_names_the_fields_an_agent_may_not_write() {
 
 #[tokio::test]
 async fn settings_list_says_which_screens_this_build_can_write() {
-   let fixture = Fixture::with(&[], &["settings.general.read"]);
+   let fixture = Fixture::with(&[], &["settings.general.read"]).await;
 
    let reply = call_tool(&fixture, "settings_list", json!({})).await;
    let screens = data(&reply)["screens"].as_array().expect("a screen list");
@@ -2337,7 +2394,8 @@ async fn a_confirm_each_profile_is_asked_before_a_settings_write() {
       &[],
       &["settings.general.read"],
       &["settings.general.write"],
-   );
+   )
+   .await;
    fixture.ask_before_every_change();
 
    let reply = call_tool(
@@ -2364,7 +2422,8 @@ async fn a_networks_patch_saves_through_the_client_settings() {
       &[],
       &["settings.networks.read"],
       &["settings.networks.write"],
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -2387,7 +2446,7 @@ async fn a_networks_patch_saves_through_the_client_settings() {
 async fn a_resource_follows_the_grant_and_the_templates_are_published() {
    let uri = format!("zeus://wallet/{WALLET}/portfolio");
 
-   let bare = Fixture::with(&[], &[]);
+   let bare = Fixture::with(&[], &[]).await;
    let refused = request(
       bare.port,
       "POST",
@@ -2421,7 +2480,7 @@ async fn a_resource_follows_the_grant_and_the_templates_are_published() {
    assert_eq!(templates.len(), 0, "{templates:?}");
 
    // Granted, the same URI answers the same document portfolio_get would.
-   let fixture = Fixture::with(READ_CAPS, READ_SCREENS);
+   let fixture = Fixture::with(READ_CAPS, READ_SCREENS).await;
    let granted = request(
       fixture.port,
       "POST",
@@ -2494,7 +2553,8 @@ async fn a_railgun_patch_is_saved_for_the_next_launch() {
       &[],
       &["settings.railgun.read"],
       &["settings.railgun.write"],
-   );
+   )
+   .await;
    fixture.with_wallet_state_key();
 
    let reply = call_tool(
@@ -2540,7 +2600,8 @@ async fn an_unshield_bundler_url_is_saved_and_answered_as_a_host() {
       &[],
       &["settings.unshield.read"],
       &["settings.unshield.write"],
-   );
+   )
+   .await;
    fixture.with_wallet_state_key();
 
    let url = "https://bundler.example/v1/1/rpc?apikey=secret";
@@ -2578,7 +2639,8 @@ async fn an_endpoint_can_be_disabled_mev_protected_and_removed() {
       &[],
       &["settings.networks.read"],
       &["settings.networks.write"],
-   );
+   )
+   .await;
    fixture.with_wallet_state_key();
 
    // Zeus ships endpoints for Ethereum; acting on one of them keeps this test off the network.
@@ -2646,7 +2708,7 @@ async fn an_endpoint_can_be_disabled_mev_protected_and_removed() {
 
 #[tokio::test]
 async fn an_endpoint_change_needs_the_networks_write_switch() {
-   let fixture = Fixture::with(&[], &["settings.networks.read"]);
+   let fixture = Fixture::with(&[], &["settings.networks.read"]).await;
 
    let reply = call_tool(
       &fixture,
@@ -2671,7 +2733,7 @@ async fn an_endpoint_change_needs_the_networks_write_switch() {
 
 #[tokio::test]
 async fn adding_an_endpoint_that_is_already_listed_is_refused_first() {
-   let fixture = Fixture::with_writes(&[], &[], &["settings.networks.write"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.networks.write"]).await;
 
    let url = fixture
       .ctx
@@ -2757,8 +2819,6 @@ struct FakeState {
    screen_fails: bool,
    /// The bundler URL the double says the app has stored.
    bundler: Option<String>,
-   /// Whether a pairing window is answered "yes" rather than "this build has no window".
-   pair_approved: bool,
 }
 
 impl FakeOps {
@@ -2857,11 +2917,6 @@ impl FakeOps {
    fn store_bundler(&self, url: &str) {
       self.state.lock().expect("the double").bundler = Some(url.to_owned());
    }
-
-   /// Answer the next pairing window "yes", so a test can drive the approval path a person would.
-   fn approve_pairing(&self) {
-      self.state.lock().expect("the double").pair_approved = true;
-   }
 }
 
 impl AgentOps for FakeOps {
@@ -2877,15 +2932,9 @@ impl AgentOps for FakeOps {
       _client: &str,
       _code: &str,
    ) -> OpsFuture<'_, PairDecision> {
-      let approved = self.state.lock().expect("the double").pair_approved;
-
-      Box::pin(async move {
-         if approved {
-            PairDecision::Approved
-         } else {
-            PairDecision::NoWindow
-         }
-      })
+      // The binary's stand-in always approves: the window it would draw is the app's, so a double that
+      // answered "no" would make the approval path untestable rather than convenient.
+      Box::pin(async { PairDecision::Approved })
    }
 
    fn bin_screens(&self) -> Vec<BinScreen> {
@@ -3019,7 +3068,8 @@ async fn a_binary_screen_is_listed_described_and_read_through_the_port() {
       &["settings.keyboard.read"],
       &[],
       Arc::new(FakeOps::new()),
-   );
+   )
+   .await;
 
    let list = call_tool(&fixture, "settings_list", json!({})).await;
    let rows = data(&list)["screens"].as_array().cloned().expect("the list");
@@ -3086,7 +3136,7 @@ async fn a_binary_screen_is_listed_described_and_read_through_the_port() {
 async fn the_settings_resource_answers_a_binary_screen() {
    let ops = Arc::new(FakeOps::new());
 
-   let fixture = Fixture::with_port(&[], &["settings.keyboard.read"], &[], ops);
+   let fixture = Fixture::with_port(&[], &["settings.keyboard.read"], &[], ops).await;
 
    // The template promises "the values settings_get answers for one screen", so a screen the port serves
    // is a document of this family too — not an unknown resource.
@@ -3130,7 +3180,8 @@ async fn a_binary_screen_is_written_through_the_port_and_audited() {
       &["settings.keyboard.read"],
       &["settings.keyboard.write"],
       ops.clone(),
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -3174,7 +3225,7 @@ async fn a_binary_screen_is_written_through_the_port_and_audited() {
 async fn a_binary_screen_write_needs_its_own_switch() {
    let ops = Arc::new(FakeOps::new());
 
-   let fixture = Fixture::with_port(&[], &["settings.keyboard.read"], &[], ops.clone());
+   let fixture = Fixture::with_port(&[], &["settings.keyboard.read"], &[], ops.clone()).await;
 
    let reply = call_tool(
       &fixture,
@@ -3197,7 +3248,8 @@ async fn a_binary_screen_refusal_is_the_ports_own_sentence() {
       &["settings.keyboard.read"],
       &["settings.keyboard.write"],
       Arc::new(FakeOps::new()),
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -3229,7 +3281,8 @@ async fn a_binary_screen_write_is_asked_about_when_every_change_is() {
       &["settings.keyboard.read"],
       &["settings.keyboard.write"],
       ops.clone(),
-   );
+   )
+   .await;
 
    fixture.ask_before_every_change();
 
@@ -3256,7 +3309,8 @@ async fn the_desktop_entry_is_installed_before_the_flag_is_stored() {
       &["settings.general.read"],
       &["settings.general.write"],
       ops.clone(),
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -3308,7 +3362,7 @@ async fn the_desktop_entry_is_installed_before_the_flag_is_stored() {
 #[tokio::test]
 async fn a_pool_is_added_through_the_port_and_audited() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&[], &[], &["settings.pools.write"], ops.clone());
+   let fixture = Fixture::with_port(&[], &[], &["settings.pools.write"], ops.clone()).await;
 
    let reply = call_tool(
       &fixture,
@@ -3348,7 +3402,7 @@ async fn a_pool_is_added_through_the_port_and_audited() {
 #[tokio::test]
 async fn adding_a_pool_needs_its_own_switch() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&[], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&[], &[], &[], ops.clone()).await;
 
    let reply = call_tool(
       &fixture,
@@ -3384,7 +3438,7 @@ async fn a_pool_the_chain_has_not_got_is_unsupported_and_an_unreachable_node_is_
       let ops = Arc::new(FakeOps::new());
       ops.refuse_pool(error);
 
-      let fixture = Fixture::with_port(&[], &[], &["settings.pools.write"], ops.clone());
+      let fixture = Fixture::with_port(&[], &[], &["settings.pools.write"], ops.clone()).await;
 
       let reply = call_tool(
          &fixture,
@@ -3415,7 +3469,8 @@ async fn the_wallet_import_form_is_opened_and_the_call_hands_back() {
       &[],
       &["settings.wallets.import"],
       ops.clone(),
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -3441,7 +3496,7 @@ async fn the_wallet_import_form_is_opened_and_the_call_hands_back() {
 #[tokio::test]
 async fn the_data_page_is_opened_for_an_import() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&[], &[], &["settings.data.write"], ops.clone());
+   let fixture = Fixture::with_port(&[], &[], &["settings.data.write"], ops.clone()).await;
 
    let reply = call_tool(&fixture, "data_import", json!({})).await;
 
@@ -3457,7 +3512,7 @@ async fn the_data_page_is_opened_for_an_import() {
 
 #[tokio::test]
 async fn an_export_writes_a_zip_into_the_grants_folder() {
-   let fixture = Fixture::with_writes(&[], &[], &["settings.data.write"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.data.write"]).await;
 
    // One catalogued file, so the archive is not empty.
    let dir = workspace();
@@ -3492,7 +3547,7 @@ async fn an_export_writes_a_zip_into_the_grants_folder() {
 
 #[tokio::test]
 async fn an_export_without_a_folder_hands_back() {
-   let fixture = Fixture::with_writes(&[], &[], &["settings.data.write"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.data.write"]).await;
 
    let reply = call_tool(&fixture, "data_export", json!({})).await;
 
@@ -3505,7 +3560,7 @@ async fn an_export_without_a_folder_hands_back() {
 
 #[tokio::test]
 async fn the_data_screen_lists_what_a_backup_would_carry() {
-   let fixture = Fixture::with(&[], &["settings.data.read"]);
+   let fixture = Fixture::with(&[], &["settings.data.read"]).await;
 
    let reply = call_tool(
       &fixture,
@@ -3538,7 +3593,7 @@ async fn the_data_screen_lists_what_a_backup_would_carry() {
 
 #[tokio::test]
 async fn a_contact_added_through_the_verb_leaves_one_row() {
-   let fixture = Fixture::with_writes(&[], &[], &["settings.contacts.write"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.contacts.write"]).await;
    fixture.with_wallet_state_key();
 
    let added = call_tool(
@@ -3574,7 +3629,7 @@ async fn a_contact_added_through_the_verb_leaves_one_row() {
 
 #[tokio::test]
 async fn a_contact_is_added_renamed_and_removed() {
-   let fixture = Fixture::with_writes(&[], &[], &["settings.contacts.write"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.contacts.write"]).await;
    fixture.with_wallet_state_key();
 
    let address = "0x00000000000000000000000000000000000000a1";
@@ -3642,7 +3697,7 @@ async fn a_contact_is_added_renamed_and_removed() {
 
 #[tokio::test]
 async fn a_connected_site_is_disconnected() {
-   let fixture = Fixture::with_writes(&[], &[], &["settings.dapps.write"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.dapps.write"]).await;
 
    fixture.ctx.connect_dapp("app.example".to_owned());
 
@@ -3675,7 +3730,7 @@ async fn a_connected_site_is_disconnected() {
 
 #[tokio::test]
 async fn deriving_a_wallet_refuses_a_count_outside_the_bound() {
-   let fixture = Fixture::with_writes(&[], &[], &["settings.wallets.derive"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.wallets.derive"]).await;
 
    let too_many = call_tool(&fixture, "wallets_derive", json!({"count": 6})).await;
    assert_eq!(error_code(&too_many), Some("VALIDATION"));
@@ -3694,7 +3749,7 @@ async fn a_wallet_that_cannot_be_sealed_is_refused_rather_than_added() {
    // There is no vault file in this working directory and no unlock behind it, so the seal has nothing
    // to write. The derivation itself is the app's own code; what this proves is the answer: a store that
    // refuses is reported, and the wallet the vault refused is not in the app's list afterwards.
-   let fixture = Fixture::with_writes(&[], &[], &["settings.wallets.derive"]);
+   let fixture = Fixture::with_writes(&[], &[], &["settings.wallets.derive"]).await;
 
    let reply = call_tool(
       &fixture,
@@ -3892,7 +3947,7 @@ fn allow_native(fixture: &Fixture) {
 #[tokio::test]
 async fn a_send_runs_through_the_port_and_is_recorded() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
 
    let reply = call_tool(
@@ -3947,7 +4002,7 @@ async fn a_send_runs_through_the_port_and_is_recorded() {
 #[tokio::test]
 async fn a_send_needs_its_own_switch() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&[], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&[], &[], &[], ops.clone()).await;
    allow_native(&fixture);
 
    let reply = call_tool(
@@ -3967,7 +4022,7 @@ async fn a_send_needs_its_own_switch() {
 #[tokio::test]
 async fn a_token_outside_the_allowlist_never_reaches_the_port() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
 
    let reply = call_tool(
@@ -3994,7 +4049,7 @@ async fn a_token_outside_the_allowlist_never_reaches_the_port() {
 #[tokio::test]
 async fn an_nft_outside_the_allowlist_never_reaches_the_port() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.nft_send"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.nft_send"], &[], &[], ops.clone()).await;
 
    let reply = call_tool(
       &fixture,
@@ -4017,7 +4072,7 @@ async fn an_nft_outside_the_allowlist_never_reaches_the_port() {
 #[tokio::test]
 async fn the_nft_recipient_is_screened_before_the_flow_runs() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.nft_send"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.nft_send"], &[], &[], ops.clone()).await;
 
    // The allowlist admits the id, so the action gets as far as the screen — which cannot read a chain with
    // no endpoint configured. That is the proof the NFT path has a screen at all: without one this would
@@ -4060,7 +4115,7 @@ async fn the_nft_recipient_is_screened_before_the_flow_runs() {
 #[tokio::test]
 async fn a_second_action_on_the_same_wallet_is_busy() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
 
    let wallet: Address = MONEY_WALLET.parse().expect("an address");
@@ -4088,7 +4143,7 @@ async fn a_second_action_on_the_same_wallet_is_busy() {
 #[tokio::test]
 async fn a_repeated_action_id_replays_instead_of_sending_twice() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
 
    let arguments = json!({
@@ -4134,7 +4189,7 @@ async fn a_repeated_action_id_replays_instead_of_sending_twice() {
 #[tokio::test]
 async fn a_dry_run_never_reaches_the_port() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
 
    let reply = call_tool(
@@ -4173,7 +4228,8 @@ async fn an_nft_approval_revoke_runs_through_the_port() {
       &[],
       &[],
       ops.clone(),
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -4218,7 +4274,8 @@ async fn a_permit2_approval_cannot_be_revoked_by_an_agent() {
       &[],
       &[],
       ops.clone(),
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -4251,7 +4308,7 @@ async fn a_flow_that_refuses_says_which_kind_of_no_it_was() {
       let ops = Arc::new(FakeOps::new());
       ops.refuse_send(refusal);
 
-      let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone());
+      let fixture = Fixture::with_port(&["wallet.write.send"], &[], &[], ops.clone()).await;
       allow_native(&fixture);
 
       let reply = call_tool(
@@ -4280,7 +4337,7 @@ async fn a_flow_that_refuses_says_which_kind_of_no_it_was() {
 #[tokio::test]
 async fn a_delegation_is_removed_through_the_port_and_is_recorded() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.delegate"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.delegate"], &[], &[], ops.clone()).await;
 
    let reply = call_tool(
       &fixture,
@@ -4329,7 +4386,7 @@ async fn a_delegation_is_removed_through_the_port_and_is_recorded() {
 #[tokio::test]
 async fn a_delegation_an_agent_would_create_is_refused_before_the_flow() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.delegate"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.delegate"], &[], &[], ops.clone()).await;
 
    let reply = call_tool(
       &fixture,
@@ -4365,7 +4422,7 @@ async fn a_delegation_an_agent_would_create_is_refused_before_the_flow() {
 #[tokio::test]
 async fn a_delegation_cannot_be_previewed() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.delegate"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.delegate"], &[], &[], ops.clone()).await;
 
    let reply = call_tool(
       &fixture,
@@ -4425,7 +4482,7 @@ fn cap_slippage(fixture: &Fixture, bps: u16) {
 #[tokio::test]
 async fn a_swap_runs_through_the_port_and_is_recorded() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.swap"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.swap"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
 
    let reply = call_tool(
@@ -4479,7 +4536,7 @@ async fn a_swap_runs_through_the_port_and_is_recorded() {
 #[tokio::test]
 async fn a_swap_over_the_grant_s_cap_never_reaches_the_port() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.swap"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.swap"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
    cap_slippage(&fixture, 50);
 
@@ -4506,7 +4563,7 @@ async fn a_swap_over_the_grant_s_cap_never_reaches_the_port() {
 #[tokio::test]
 async fn a_swap_whose_input_is_not_allowlisted_never_reaches_the_port() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.swap"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.swap"], &[], &[], ops.clone()).await;
    allow_token(&fixture, ERC20Token::weth().address, 1);
 
    // The wrapped coin is allowlisted; this one is not.
@@ -4531,7 +4588,7 @@ async fn a_swap_whose_input_is_not_allowlisted_never_reaches_the_port() {
 #[tokio::test]
 async fn a_quote_answers_what_the_port_priced() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.read.portfolio"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.read.portfolio"], &[], &[], ops.clone()).await;
 
    let reply = call_tool(
       &fixture,
@@ -4573,7 +4630,7 @@ async fn a_quote_answers_what_the_port_priced() {
 #[tokio::test]
 async fn a_bridge_screens_the_destination_chain() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.bridge"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.bridge"], &[], &[], ops.clone()).await;
    allow_token(
       &fixture,
       ERC20Token::wrapped_native_token(1).address,
@@ -4620,7 +4677,7 @@ async fn a_bridge_screens_the_destination_chain() {
 #[tokio::test]
 async fn a_bridge_whose_recipient_cannot_be_screened_is_refused() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.bridge"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.bridge"], &[], &[], ops.clone()).await;
    allow_token(
       &fixture,
       ERC20Token::wrapped_native_token(1).address,
@@ -4651,7 +4708,7 @@ async fn a_bridge_whose_recipient_cannot_be_screened_is_refused() {
 #[tokio::test]
 async fn an_unshield_that_changes_the_bundler_needs_the_setting_s_own_grant() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.unshield"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.unshield"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
    ops.store_bundler("https://stored.example/rpc");
 
@@ -4680,7 +4737,7 @@ async fn an_unshield_that_changes_the_bundler_needs_the_setting_s_own_grant() {
 #[tokio::test]
 async fn an_unshield_that_names_the_stored_bundler_is_not_an_override() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.unshield"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.unshield"], &[], &[], ops.clone()).await;
    allow_token(
       &fixture,
       MONEY_TOKEN.parse().expect("an address"),
@@ -4724,7 +4781,8 @@ async fn a_refused_unshield_leaves_the_stored_bundler_alone() {
       &[],
       &["settings.unshield.write"],
       ops.clone(),
-   );
+   )
+   .await;
    ops.store_bundler("https://stored.example/rpc");
 
    let stored = fixture.ctx.bundler_url().url;
@@ -4769,7 +4827,8 @@ async fn a_merge_runs_without_a_prompt_and_is_recorded() {
       &[],
       &[],
       ops.clone(),
-   );
+   )
+   .await;
 
    let reply = call_tool(
       &fixture,
@@ -4813,7 +4872,7 @@ async fn a_merge_runs_without_a_prompt_and_is_recorded() {
 #[tokio::test]
 async fn a_dry_run_of_a_flow_built_transaction_says_why_it_cannot() {
    let ops = Arc::new(FakeOps::new());
-   let fixture = Fixture::with_port(&["wallet.write.swap"], &[], &[], ops.clone());
+   let fixture = Fixture::with_port(&["wallet.write.swap"], &[], &[], ops.clone()).await;
    allow_native(&fixture);
 
    let reply = call_tool(
@@ -4839,8 +4898,8 @@ async fn a_dry_run_of_a_flow_built_transaction_says_why_it_cannot() {
 }
 
 #[tokio::test]
-async fn the_profile_resource_leaves_the_credential_verifier_out() {
-   let fixture = Fixture::start(true);
+async fn the_profile_resource_states_the_grant_and_no_credential() {
+   let fixture = Fixture::start(true).await;
    let auth = format!("Bearer {}", fixture.token);
 
    let reply = request(
@@ -4865,22 +4924,22 @@ async fn the_profile_resource_leaves_the_credential_verifier_out() {
 
    let parsed: Value = serde_json::from_str(document).expect("the grant document is JSON");
 
-   // The store keeps the hash and needs it; a model does not, and a hash of the caller's own bearer token
-   // is the one field in this document that is credential material rather than grant.
+   // A profile is a grant, not a secret: the document is what the policy enforces, with no verifier
+   // beside it and nothing the caller could replay.
    assert!(
       parsed.get("token_hash").is_none(),
-      "the verifier of the caller's own token is in the grant document: {document}"
+      "a profile must carry no credential verifier: {document}"
    );
    assert!(
       parsed["wallets"].is_object(),
-      "the rest of the grant is still there"
+      "the grant is there in full: {document}"
    );
    assert!(parsed["max_slippage_bps"].is_number());
 }
 
 #[tokio::test]
 async fn a_read_that_ran_is_in_the_ring() {
-   let fixture = Fixture::with(&["wallet.read.names"], &[]);
+   let fixture = Fixture::with(&["wallet.read.names"], &[]).await;
 
    let read = call_tool(&fixture, "wallet_get", json!({"wallet": WALLET})).await;
    assert_eq!(
@@ -4915,7 +4974,7 @@ async fn a_read_that_ran_is_in_the_ring() {
 async fn wallet_get_asks_for_the_names_capability() {
    // The wallet list is one global read over every granted address; one wallet's own row is the per-wallet
    // read the names capability describes. A profile holding only the screen grant cannot read it.
-   let screen_only = Fixture::with(&["settings.wallets.read"], &[]);
+   let screen_only = Fixture::with(&["settings.wallets.read"], &[]).await;
    let denied = call_tool(
       &screen_only,
       "wallet_get",
@@ -4925,7 +4984,7 @@ async fn wallet_get_asks_for_the_names_capability() {
 
    assert_eq!(error_code(&denied), Some("NOT_GRANTED"));
 
-   let named = Fixture::with(&["wallet.read.names"], &[]);
+   let named = Fixture::with(&["wallet.read.names"], &[]).await;
    let allowed = call_tool(&named, "wallet_get", json!({"wallet": WALLET})).await;
 
    assert_eq!(
@@ -4944,7 +5003,7 @@ async fn wallet_get_asks_for_the_names_capability() {
 
 #[tokio::test]
 async fn the_status_says_what_may_leave_each_wallet() {
-   let fixture = Fixture::with(&["wallet.write.send"], &[]);
+   let fixture = Fixture::with(&["wallet.write.send"], &[]).await;
    allow_native(&fixture);
 
    let status = call_tool(&fixture, "zeus_status", json!({})).await;
@@ -4965,7 +5024,7 @@ async fn the_status_says_what_may_leave_each_wallet() {
 
 #[tokio::test]
 async fn the_health_route_identifies_the_run_without_a_credential() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    let reply = request(fixture.port, "GET", "/health", &[], "", Some(0)).await;
 
@@ -5001,7 +5060,7 @@ async fn the_health_route_identifies_the_run_without_a_credential() {
 /// A locked Zeus says so at once, instead of letting the bridge wait out its approval budget.
 #[tokio::test]
 async fn a_locked_vault_refuses_the_pairing_request_immediately() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    fixture.ctx.write(|ctx| ctx.locked = true);
 
@@ -5035,7 +5094,7 @@ async fn a_locked_vault_refuses_the_pairing_request_immediately() {
 /// A lock ends every connection, and the listener keeps answering — with nobody.
 #[tokio::test]
 async fn a_lock_ends_the_sessions_and_the_listener_stays_up() {
-   let fixture = Fixture::start(true);
+   let fixture = Fixture::start(true).await;
 
    // A lock that fires on every reconciled frame must be idempotent and must not take the socket down.
    fixture.server.end_agent_sessions();
@@ -5060,14 +5119,19 @@ async fn a_lock_ends_the_sessions_and_the_listener_stays_up() {
    )
    .await;
 
-   // The profile's own long-lived token is untouched — a lock ends what a pairing minted, not what the
-   // owner granted in the profile.
-   assert_eq!(refused.status, 200, "{}", refused.body);
+   // The lock ended the one credential this run had, so the next request authenticates against nothing
+   // even though the socket is still up: a profile no longer carries a token a lock could spare.
+   assert_eq!(refused.status, 401, "{}", refused.body);
+   assert_eq!(
+      refused.body.pointer("/error/code").and_then(Value::as_str),
+      Some("AUTH_UNKNOWN_TOKEN")
+   );
 }
 
 #[tokio::test]
 async fn a_pairing_request_no_window_answers_is_refused_before_a_claim() {
-   let fixture = Fixture::start(true);
+   // NoOps has no window to draw, which is the build this test is about: a request nobody can approve.
+   let fixture = Fixture::with_port(&[], &[], &[], Arc::new(NoOps)).await;
 
    let secret = "22".repeat(32);
    let commitment = hex::encode(keccak256(hex::decode(&secret).expect("hex")));
@@ -5154,9 +5218,8 @@ async fn a_pairing_request_no_window_answers_is_refused_before_a_claim() {
 #[tokio::test]
 async fn an_approved_pairing_trades_its_secret_for_a_working_token_once() {
    let ops = Arc::new(FakeOps::new());
-   ops.approve_pairing();
 
-   let fixture = Fixture::with_port(&[], &[], &[], ops);
+   let fixture = Fixture::with_port(&[], &[], &[], ops).await;
 
    let secret = "44".repeat(32);
    let commitment = hex::encode(keccak256(hex::decode(&secret).expect("hex")));

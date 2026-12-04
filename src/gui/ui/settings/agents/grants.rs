@@ -77,7 +77,7 @@ mod tests {
    use zeus_eth::alloy_primitives::Address;
 
    fn profile() -> AgentProfile {
-      AgentProfile::new("Test", [7u8; 32], 0)
+      AgentProfile::new("Test", 0)
    }
 
    #[test]

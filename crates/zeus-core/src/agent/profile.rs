@@ -43,7 +43,7 @@ pub const DEFAULT_MAX_TRANSFER_SHORTFALL_BPS: u16 = 100;
 /// The ceiling for [AgentProfile::max_transfer_shortfall_bps].
 pub const MAX_TRANSFER_SHORTFALL_BPS: u16 = 1_000;
 
-/// One client credential: a label, a bearer-token hash, a grant, an autonomy mode.
+/// One client credential: a label, a grant, an autonomy mode.
 ///
 /// Every field added after the first release carries `#[serde(default)]`, so a document written by an
 /// older build still loads and one written by a newer build degrades to the safe value instead of
@@ -54,10 +54,6 @@ pub struct AgentProfile {
    pub id: AgentProfileId,
    /// What the user calls this client ("Claude Code — laptop").
    pub label: String,
-   /// `keccak256` of the visible token. The token itself is never written, so there is nothing here to
-   /// recover a credential from.
-   #[serde(default)]
-   pub token_hash: [u8; 32],
    /// Unix seconds.
    #[serde(default)]
    pub created_at: u64,
@@ -109,11 +105,10 @@ impl AgentProfile {
    ///
    /// Enabled on creation on purpose: the switch that matters is the grant, which starts empty. A
    /// profile that silently did nothing until a second switch was found would split one decision in two.
-   pub fn new(label: impl Into<String>, token_hash: [u8; 32], created_at: u64) -> Self {
+   pub fn new(label: impl Into<String>, created_at: u64) -> Self {
       Self {
          id: AgentProfileId::generate(),
          label: label.into(),
-         token_hash,
          created_at,
          last_used_at: None,
          enabled: true,

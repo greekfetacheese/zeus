@@ -177,17 +177,6 @@ impl AgentProfileStore {
       })
    }
 
-   /// Replace a profile's stored token hash; false when there is no such profile.
-   pub fn rotate_token(&self, id: &AgentProfileId, token_hash: [u8; 32]) -> bool {
-      self.write(|profiles| match profiles.profiles.get_mut(id) {
-         Some(profile) => {
-            profile.token_hash = token_hash;
-            true
-         }
-         None => false,
-      })
-   }
-
    /// Record that a profile was used, for the profile list's "last used" column.
    pub fn mark_used(&self, id: &AgentProfileId, at: u64) {
       self.write(|profiles| {

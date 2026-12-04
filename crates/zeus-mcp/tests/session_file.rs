@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zeus_core::ZeusCtx;
-use zeus_core::agent::{AgentProfile, generate_token};
+use zeus_core::agent::AgentProfile;
 use zeus_mcp::{NoOps, ServerConfig, ServerHandle, ServerStatus};
 
 /// A working directory of this binary's own, so `data/` is never the repository's.
@@ -26,8 +26,7 @@ async fn the_session_file_is_owner_only_and_gone_after_a_stop() {
    workspace();
 
    let ctx = ZeusCtx::new(tokio::runtime::Handle::current());
-   let (_, hash) = generate_token();
-   let profile = AgentProfile::new("Bridge test", hash, 0);
+   let profile = AgentProfile::new("Bridge test", 0);
 
    ctx.agent_profiles().insert(profile.clone());
 

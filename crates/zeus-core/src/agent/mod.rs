@@ -1,5 +1,5 @@
-//! The agent (MCP) domain: the grant document, its sealed store, the token hash, the decision a request
-//! gets, and the record of what was asked.
+//! The agent (MCP) domain: the grant document, its sealed store, the session token hash, the decision a
+//! request gets, and the record of what was asked.
 //!
 //! This module never speaks HTTP and never draws a frame. It owns *what may be done, and by which
 //! credential*: the profile describes it, the store persists it, the policy decides one request against
