@@ -45,8 +45,8 @@ pub const INSTRUCTIONS: &str = "Zeus is a self-custodial Ethereum wallet. Every 
    app owner's grant: a capability that was not granted is refused, and the refusal says where to turn \
    it on. Amounts are exact strings with their decimals, never floating-point numbers.
 
-Pairing comes first. The first call of a run opens a confirmation window in Zeus that asks the user to \
-   approve the connection, and that call does not complete until they answer. When a call answers with \
+Pairing comes first. The first tool call of a run opens a confirmation window in Zeus that asks the \
+   user to approve the connection, and that call does not complete until they answer. When a call answers with \
    'STOP and show the user this identity', do exactly that: say the identity in your answer, formatted \
    as it was given ('word-word-word-word-word-word'), tell the user it is the identity Zeus is showing \
    and that approving it is what lets you act on the wallet, and then stop — no tool calls and no \

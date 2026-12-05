@@ -306,20 +306,40 @@ impl Server {
       self.ctx.agent_profiles().mark_used(&caller.profile.id, now);
    }
 
-   /// Answer the handshake when the request carried no credential.
+   /// Answer what a client asks before it holds a credential: the handshake, and the listings.
    ///
    /// A client opens with `initialize` before it holds a token, and it builds its system prompt from the
    /// answer — including the instructions. An endpoint that demanded the credential it is about to mint
    /// here answered 401 to the handshake, so the client never got them, never learned it was supposed to
    /// show anybody an identity, and the window it approved was the only thing either side ever said about
-   /// it. Only the handshake is open; every other method still authenticates first.
-   async fn serve_handshake(&self, headers: Headers, body: Value) -> Response {
+   /// it.
+   ///
+   /// The listings are open for the same reason, from the other end: a harness lists before it calls, so a
+   /// listing held behind the window made the window the only thing a person could approve — a client
+   /// whose tools the client could not see. A listing describes one grant, so it is answered for the
+   /// profile the bridge names in `X-Zeus-Profile`; it describes the grant and does not use it, because
+   /// `tools/call` and `resources/read` still authenticate.
+   async fn serve_handshake(
+      &self,
+      headers: Headers,
+      profile: Option<String>,
+      body: Value,
+   ) -> Response {
       let incoming = match Incoming::parse(body) {
          Ok(incoming) => incoming,
          Err(error) => return error_reply(None, &error),
       };
 
-      if !matches!(incoming.method.as_str(), "initialize" | "server/discover") {
+      let listed = matches!(
+         incoming.method.as_str(),
+         "tools/list" | "resources/list" | "resources/templates/list"
+      );
+
+      if !matches!(
+         incoming.method.as_str(),
+         "initialize" | "server/discover"
+      ) && !listed
+      {
          // The answer a credential-less request for anything else has always had: the handshake is the
          // one thing an unpaired client may ask for, and the transport says so in its own words.
          return refusal_reply(&Refusal::Anonymous(AuthError::Missing));
@@ -351,13 +371,47 @@ impl Server {
          .and_then(|params| params.get("protocolVersion"))
          .and_then(Value::as_str);
 
-      let answer = if incoming.method == "initialize" {
-         types::initialize_no_ops(requested)
-      } else {
-         types::discover_without_ops()
+      if !listed {
+         let answer = if incoming.method == "initialize" {
+            types::initialize_no_ops(requested)
+         } else {
+            types::discover_without_ops()
+         };
+
+         return json_reply(StatusCode::OK, &jsonrpc::result(id, answer));
+      }
+
+      // A listing with no profile, or for one that is gone or switched off, is still an anonymous
+      // request: there is no grant to describe.
+      let Some(profile) = profile
+         .and_then(|raw| profile_id(&raw))
+         .and_then(|id| self.ctx.agent_profiles().profile(&id))
+      else {
+         return refusal_reply(&Refusal::Anonymous(AuthError::Missing));
       };
 
-      json_reply(StatusCode::OK, &jsonrpc::result(id, answer))
+      if !profile.enabled {
+         return refusal_reply(&Refusal::Anonymous(AuthError::Disabled));
+      }
+
+      let modern = era.is_modern();
+      let result = match incoming.method.as_str() {
+         "tools/list" => tools::list(&profile, modern),
+         "resources/list" => resources::list(
+            &Call {
+               ctx: self.ctx.clone(),
+               profile: profile.clone(),
+               ops: self.ops.clone(),
+               era,
+               port: self.port,
+               started_at: self.started_at,
+            },
+            modern,
+         ),
+         _ => resources::templates(&profile, modern),
+      };
+
+      json_reply(StatusCode::OK, &jsonrpc::result(id, result))
    }
 
    /// Answer one message, from authentication to the body on the wire.
@@ -464,6 +518,7 @@ fn routes(server: Arc<Server>) -> impl Filter<Extract = (Response,), Error = Inf
       ))
       .and(warp::header::optional::<String>("mcp-method"))
       .and(warp::header::optional::<String>("mcp-name"))
+      .and(warp::header::optional::<String>("x-zeus-profile"))
       .and(warp::body::content_length_limit(MAX_BODY_BYTES))
       .and(warp::body::json::<Value>())
       .and(with_server(server.clone()))
@@ -796,6 +851,7 @@ async fn handle(
    protocol_version: Option<String>,
    method: Option<String>,
    name: Option<String>,
+   profile: Option<String>,
    body: Value,
    server: Arc<Server>,
 ) -> Result<Response, Rejection> {
@@ -807,7 +863,7 @@ async fn handle(
 
    match caller {
       Some(caller) => Ok(server.serve(caller, headers, body).await),
-      None => Ok(server.serve_handshake(headers, body).await),
+      None => Ok(server.serve_handshake(headers, profile, body).await),
    }
 }
 

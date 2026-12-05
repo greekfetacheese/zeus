@@ -88,8 +88,6 @@ pub fn run() -> Result<(), String> {
    let options = parse_args(std::env::args().skip(2))?;
    let mut bridge = Bridge::new(options.profile, options.session)?;
 
-   bridge.warm_up();
-
    let stdin = std::io::stdin();
    let lines = BufReader::new(stdin.lock()).lines();
    let mut stdout = std::io::stdout().lock();
@@ -226,6 +224,12 @@ struct Bridge {
    run: String,
    /// Whether this run has already told the agent the identity it connected under.
    announced: bool,
+   /// Whether the credential this run holds was collected by a message a person answered, kept until
+   /// the words have been said. A message no model reads — a `ping`, a client's own `notifications/`
+   /// — can collect the credential, and the words it collected belong to the first call a model reads.
+   collected: Option<bool>,
+   /// What the harness called itself in its handshake, so the window can say who is asking.
+   client_name: Option<String>,
    /// The directories an older build wrote a token into, swept when a run is refused or reset.
    state: Option<PathBuf>,
 }
@@ -255,26 +259,34 @@ impl Bridge {
          token: None,
          run: String::new(),
          announced: false,
+         collected: None,
+         client_name: None,
          state: state_dir(),
       })
    }
 
-   /// Ask for the window before the harness's first message, so a person is already looking at it by
-   /// the time the handshake needs an answer. Best effort: a missing Zeus is reported by the call that
-   /// needs it.
-   fn warm_up(&mut self) {
-      if let Ok(card) = self.read_session() {
-         self.port = card.port;
-         self.run = card.nonce;
+   /// Keep the name the harness gave in its handshake, for the window.
+   ///
+   /// The window is raised on the first message that needs a credential, which is after the
+   /// handshake, so by then the client has named itself. "an MCP client" is what a person saw before
+   /// this, and it answers none of the question they are being asked.
+   fn remember_client(&mut self, body: &Value) {
+      let Some(name) = body.pointer("/params/clientInfo/name").and_then(Value::as_str) else {
+         return;
+      };
 
-         // Nothing is kept, so this is the window of a run rather than of a call: asked at start, so
-         // the person is already looking at Zeus by the time the harness needs an answer.
-         let _ = self.ask();
+      let name: String =
+         name.chars().filter(|character| !character.is_control()).take(64).collect();
+
+      if !name.trim().is_empty() {
+         self.client_name = Some(name.trim().to_owned());
       }
    }
 
    /// Forward one message, retrying once when the listener moved or the credential is gone.
    fn forward(&mut self, line: &str, body: &Value) -> Result<Option<String>, String> {
+      self.remember_client(body);
+
       let mut card = self.read_session_wait()?;
       self.port = card.port;
 
@@ -322,9 +334,34 @@ impl Bridge {
          // Nothing is authorised by it: an unpaired client is answered with the instructions and refused
          // everything else, which is what makes this safe to send first.
          let handshake = is_handshake(body);
+         // A listing describes what may be called, and the endpoint answers it without a credential: a
+         // person approves a client whose tools the client can already see, not one whose list would
+         // fail until they did. A notification is owed no answer at all, so pairing for one would open
+         // a window for a message no reader ever sees.
+         let discovery = is_discovery(body);
+         // Whether this message's answer reaches a model. Only one that does may say the words.
+         let spoken = answers_the_model(body);
 
-         if !handshake || self.token.is_some() {
-            self.ensure_token(APPROVAL_WAIT)?;
+         let notification = is_notification(body);
+
+         if !handshake && !discovery && !notification {
+            self.ensure_token(APPROVAL_WAIT, spoken)?;
+         }
+
+         // A notification carries nothing and is owed nothing, and before the pairing its refusal
+         // would only reach this process's stderr.
+         if notification && self.token.is_none() && !handshake && !discovery {
+            return Ok(None);
+         }
+
+         // A credential a listing collected is held until a call can say what it was approved under:
+         // the call answers with the words instead of acting, once.
+         if spoken && !self.announced && self.token.is_some() {
+            let answered = self.collected.take().unwrap_or(false);
+
+            self.announced = true;
+
+            return Err(self.paired(answered));
          }
 
          let token = self.token.as_deref().unwrap_or_default();
@@ -334,6 +371,7 @@ impl Bridge {
             &self.client,
             card.port,
             token,
+            &self.profile,
             line,
             body,
          ) {
@@ -382,7 +420,11 @@ impl Bridge {
    ///
    /// `wait` is a parameter rather than a constant so a test can walk the timeout without a person and
    /// without a minute of wall clock.
-   fn ensure_token(&mut self, wait: Duration) -> Result<(), String> {
+   ///
+   /// `spoken` says whether the message being answered is one a model reads. The words are kept for
+   /// one that is: a listing may collect the credential, but it cannot carry the identity back to the
+   /// person who has to compare it.
+   fn ensure_token(&mut self, wait: Duration, spoken: bool) -> Result<(), String> {
       if self.token.is_some() {
          return Ok(());
       }
@@ -403,19 +445,33 @@ impl Bridge {
                // saying whichever way the approval arrived: a window they just answered, or the approval
                // this run already held for the same identity. So the first pairing of a run answers with
                // them and ends the call; the retry is the same call, now connected.
-               return if self.announced {
-                  Ok(())
-               } else {
-                  self.announced = true;
+               if self.announced {
+                  return Ok(());
+               }
 
-                  Err(self.paired(answered))
-               };
+               // Collected on a message the model will not read: hold the words for the call that
+               // will carry them, rather than spend them in a client's own bookkeeping.
+               if !spoken {
+                  self.collected = Some(answered);
+
+                  return Ok(());
+               }
+
+               self.announced = true;
+
+               return Err(self.paired(answered));
             }
             // Nobody has answered the window yet. This is an answer rather than an error: the words are
             // in it, and the instruction to stop is what makes the agent show them instead of writing on
             // into a tool call whose approval the person has not seen.
             "pending" => {
                if Instant::now() >= deadline {
+                  // The words are in this answer, so a retry after the person answers continues
+                  // instead of stopping to say them a second time.
+                  if spoken {
+                     self.announced = true;
+                  }
+
                   return Err(self.show_the_identity("Zeus is waiting for them to approve it"));
                }
 
@@ -488,7 +544,7 @@ impl Bridge {
       let url = format!("http://127.0.0.1:{}/pair", self.port);
       let body = json!({
          "profile": self.profile,
-         "label": "an MCP client",
+         "label": self.client_name.as_deref().unwrap_or("an MCP client"),
          "commitment": self.commitment,
       });
 
@@ -701,11 +757,17 @@ fn post(
    client: &reqwest::Client,
    port: u16,
    token: &str,
+   profile: &str,
    line: &str,
    body: &Value,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
    let url = format!("http://127.0.0.1:{port}/mcp");
-   let mut request = client.post(url).header(reqwest::header::CONTENT_TYPE, "application/json");
+   let mut request = client
+      .post(url)
+      .header(reqwest::header::CONTENT_TYPE, "application/json")
+      // Which grant a listing describes: there is no credential yet when a client asks what it may
+      // call, so the profile this bridge was started for is what names it.
+      .header("x-zeus-profile", profile);
 
    // A credential, or no header at all. An empty `Bearer ` is not "no credential": it is a malformed one,
    // and the listener refuses it — which is how the handshake kept failing even after the route learned to
@@ -764,6 +826,35 @@ fn is_handshake(body: &Value) -> bool {
       body.get("method").and_then(Value::as_str),
       Some("initialize") | Some("server/discover")
    )
+}
+
+/// Whether this message is one whose answer a model reads.
+///
+/// The words are for the reader: a `tools/list` ends in the client's own bookkeeping, never in a
+/// sentence, so only a message a model reads may carry the identity back to the person who has to
+/// compare it.
+fn answers_the_model(body: &Value) -> bool {
+   matches!(
+      body.get("method").and_then(Value::as_str),
+      Some("tools/call" | "resources/read" | "prompts/get")
+   )
+}
+
+/// Whether this message describes what a client may do rather than doing it.
+///
+/// A harness lists before it calls, so a listing held behind the pairing window asked a person to
+/// approve a client whose tools the client could not see. The endpoint answers these without a
+/// credential, for the profile the bridge was started for; the actions themselves still pair.
+fn is_discovery(body: &Value) -> bool {
+   matches!(
+      body.get("method").and_then(Value::as_str),
+      Some("tools/list" | "resources/list" | "resources/templates/list")
+   )
+}
+
+/// Whether this message expects an answer at all.
+fn is_notification(body: &Value) -> bool {
+   body.get("id").is_none_or(Value::is_null)
 }
 
 fn modern_headers(body: &Value) -> Option<(String, String, Option<String>)> {
@@ -1145,6 +1236,242 @@ mod tests {
       let _ = std::fs::remove_dir_all(&dir);
    }
 
+   /// The words are not spent on a listing.
+   ///
+   /// A client's first message after the handshake is a `tools/list`, and it used to collect the
+   /// credential and answer with the identity: the words went into the client's own bookkeeping, the
+   /// person approved a window the agent never described, and the agent's first call then connected
+   /// without ever saying them. The listing goes through; the first call says the words.
+   #[test]
+   fn a_tool_list_does_not_spend_the_words_a_tool_call_has_to_say() {
+      let (port, requests) = fake_listener("run-one");
+
+      let dir = std::env::temp_dir().join(format!(
+         "zeus-mcp-bridge-listing-{}",
+         std::process::id()
+      ));
+      std::fs::create_dir_all(&dir).expect("a directory");
+      let session = dir.join("mcp.json");
+
+      std::fs::write(
+         &session,
+         serde_json::to_vec(&json!({"port": port, "nonce": "run-one"})).expect("the card"),
+      )
+      .expect("a card");
+
+      let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+      let call = json!({
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/call",
+          "params": {
+              "name": "wallet_list",
+              "_meta": {"protocolVersion": "2025-11-25", "clientCapabilities": {}}
+          }
+      });
+
+      let mut bridge = Bridge::new("p".to_owned(), Some(session)).expect("a bridge");
+      bridge.state = Some(dir.clone());
+
+      let answer = bridge.forward(&list.to_string(), &list).expect("the listing is answered");
+
+      assert!(
+         answer.is_some(),
+         "the client gets its page, not the words"
+      );
+      assert!(
+         bridge.token.is_none(),
+         "a listing pairs for nothing: it describes the grant rather than uses it"
+      );
+      assert!(
+         !bridge.announced,
+         "nobody has been told the words yet"
+      );
+
+      // The listing names the profile the bridge was started for, and carries no credential at all.
+      let mut listing = None;
+
+      while let Ok(bytes) = requests.recv_timeout(Duration::from_millis(500)) {
+         let text = String::from_utf8_lossy(&bytes).into_owned();
+
+         if text.starts_with("POST /mcp") {
+            listing = Some(text);
+            break;
+         }
+      }
+
+      let listing = listing.expect("the listing reached the listener");
+      let lower = listing.to_lowercase();
+
+      assert!(lower.starts_with("post /mcp"), "{listing}");
+      assert!(
+         lower.contains("x-zeus-profile: p"),
+         "the profile a listing describes: {listing}"
+      );
+      assert!(
+         !lower.contains("authorization:"),
+         "a listing carries no credential: {listing}"
+      );
+
+      let error = bridge
+         .forward(&call.to_string(), &call)
+         .expect_err("the first call says the words");
+
+      assert!(
+         error.contains("canyon-rotate-violet-garnet-pigeon-ladder"),
+         "{error}"
+      );
+      assert!(
+         error.starts_with("STOP and show the user this identity"),
+         "{error}"
+      );
+
+      let forwarded = bridge.forward(&call.to_string(), &call).expect("the retry goes through");
+
+      assert_eq!(
+         forwarded.as_deref(),
+         Some(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
+      );
+
+      let _ = std::fs::remove_dir_all(&dir);
+   }
+
+   /// The words wait for the call that reaches the model.
+   ///
+   /// A `ping` is answered before the pairing, and it collects the credential like any other message
+   /// that is not a listing. Nothing a model reads has been said yet, so the words are held for the
+   /// first call and said there.
+   #[test]
+   fn the_words_wait_for_a_call_after_a_message_no_model_reads() {
+      let (port, _requests) = fake_listener("run-one");
+
+      let dir = std::env::temp_dir().join(format!(
+         "zeus-mcp-bridge-held-{}",
+         std::process::id()
+      ));
+      std::fs::create_dir_all(&dir).expect("a directory");
+      let session = dir.join("mcp.json");
+
+      std::fs::write(
+         &session,
+         serde_json::to_vec(&json!({"port": port, "nonce": "run-one"})).expect("the card"),
+      )
+      .expect("a card");
+
+      let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+      let call = json!({
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/call",
+          "params": {
+              "name": "wallet_list",
+              "_meta": {"protocolVersion": "2025-11-25", "clientCapabilities": {}}
+          }
+      });
+
+      let mut bridge = Bridge::new("p".to_owned(), Some(session)).expect("a bridge");
+      bridge.state = Some(dir.clone());
+
+      let answer = bridge.forward(&ping.to_string(), &ping).expect("a ping is answered");
+
+      assert!(answer.is_some(), "the ping gets its answer");
+      assert!(
+         bridge.token.is_some(),
+         "the ping collected the credential"
+      );
+      assert!(!bridge.announced, "a ping is not a reader");
+
+      let error = bridge
+         .forward(&call.to_string(), &call)
+         .expect_err("the first call says the words");
+
+      assert!(
+         error.contains("canyon-rotate-violet-garnet-pigeon-ladder"),
+         "{error}"
+      );
+      assert!(
+         error.contains("the words you just compared"),
+         "{error}"
+      );
+
+      let forwarded = bridge.forward(&call.to_string(), &call).expect("the retry goes through");
+
+      assert_eq!(
+         forwarded.as_deref(),
+         Some(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
+      );
+
+      let _ = std::fs::remove_dir_all(&dir);
+   }
+
+   /// The window names the harness, not "an MCP client".
+   ///
+   /// The window is raised on the first message that needs a credential, and the client has named
+   /// itself in its handshake by then, so the person is told who is asking.
+   #[test]
+   fn the_window_names_the_harness_that_gave_its_name() {
+      let (port, requests) = fake_listener("run-one");
+
+      let dir = std::env::temp_dir().join(format!(
+         "zeus-mcp-bridge-named-{}",
+         std::process::id()
+      ));
+      std::fs::create_dir_all(&dir).expect("a directory");
+      let session = dir.join("mcp.json");
+
+      std::fs::write(
+         &session,
+         serde_json::to_vec(&json!({"port": port, "nonce": "run-one"})).expect("the card"),
+      )
+      .expect("a card");
+
+      let init = json!({
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "initialize",
+          "params": {
+              "protocolVersion": "2025-11-25",
+              "capabilities": {},
+              "clientInfo": {"name": "tests-harness", "version": "0"}
+          }
+      });
+      let call = json!({
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/call",
+          "params": {
+              "name": "wallet_list",
+              "_meta": {"protocolVersion": "2025-11-25", "clientCapabilities": {}}
+          }
+      });
+
+      let mut bridge = Bridge::new("p".to_owned(), Some(session)).expect("a bridge");
+      bridge.state = Some(dir.clone());
+
+      bridge.forward(&init.to_string(), &init).expect("the handshake is forwarded");
+      let _ = bridge.forward(&call.to_string(), &call);
+
+      let mut paired = None;
+
+      while let Ok(bytes) = requests.recv_timeout(Duration::from_millis(500)) {
+         let text = String::from_utf8_lossy(&bytes).into_owned();
+
+         if text.starts_with("POST /pair") {
+            paired = Some(text);
+            break;
+         }
+      }
+
+      let paired = paired.expect("the window was asked for");
+
+      assert!(
+         paired.contains(r#""label":"tests-harness""#),
+         "the window names the client that gave its name: {paired}"
+      );
+
+      let _ = std::fs::remove_dir_all(&dir);
+   }
+
    /// A window nobody answers must end the call, not hold it open until the harness gives up.
    #[test]
    fn an_unanswered_window_ends_the_call_with_the_identity_instead_of_hanging() {
@@ -1185,7 +1512,7 @@ Connection: close
       // The timeout is a parameter, so the walk costs milliseconds here and seconds in practice.
       let started = Instant::now();
       let error = bridge
-         .ensure_token(Duration::from_millis(300))
+         .ensure_token(Duration::from_millis(300), true)
          .expect_err("a window nobody answered");
 
       assert!(
@@ -1252,7 +1579,7 @@ Connection: close
       bridge.port = port;
 
       let error = bridge
-         .ensure_token(Duration::from_millis(300))
+         .ensure_token(Duration::from_millis(300), true)
          .expect_err("an unknown profile cannot pair");
 
       assert!(
@@ -1300,7 +1627,7 @@ Connection: close
       bridge.port = port;
 
       let error = bridge
-         .ensure_token(Duration::from_millis(300))
+         .ensure_token(Duration::from_millis(300), true)
          .expect_err("a refusal is not a credential");
 
       assert!(

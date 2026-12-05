@@ -5202,20 +5202,77 @@ async fn the_handshake_is_answered_without_a_credential_and_carries_the_instruct
       );
    }
 
-   // Everything else still authenticates first.
+   // A listing is not an action: a client has to see what it may call before a person approves
+   // anything, and the profile the bridge was started for is what the listing describes.
    let listed = request(
       fixture.port,
       "POST",
       "/mcp",
-      &[],
+      &[("x-zeus-profile", fixture.profile.as_str())],
       &call(2, "tools/list", json!({})),
       None,
    )
    .await;
 
-   assert_eq!(listed.status, 401, "{}", listed.body);
+   assert_eq!(listed.status, 200, "{}", listed.body);
+   assert!(
+      listed.body.pointer("/result/tools").is_some_and(Value::is_array),
+      "the grant's tools, not a refusal: {}",
+      listed.body
+   );
+
+   let resources = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[("x-zeus-profile", fixture.profile.as_str())],
+      &call(3, "resources/list", json!({})),
+      None,
+   )
+   .await;
+
+   assert_eq!(resources.status, 200, "{}", resources.body);
+   assert!(
+      resources.body.pointer("/result/resources").is_some_and(Value::is_array),
+      "the grant's documents, not a refusal: {}",
+      resources.body
+   );
+
+   // A listing with no profile describes no grant, so there is nothing to answer.
+   let anonymous = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[],
+      &call(4, "tools/list", json!({})),
+      None,
+   )
+   .await;
+
+   assert_eq!(anonymous.status, 401, "{}", anonymous.body);
    assert_eq!(
-      listed.body.pointer("/error/code").and_then(Value::as_str),
+      anonymous.body.pointer("/error/code").and_then(Value::as_str),
+      Some("AUTH_MISSING")
+   );
+
+   // And a listing is not a call: an action still authenticates first.
+   let called = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[("x-zeus-profile", fixture.profile.as_str())],
+      &call(
+         5,
+         "tools/call",
+         json!({"name": "zeus_status", "arguments": {}}),
+      ),
+      None,
+   )
+   .await;
+
+   assert_eq!(called.status, 401, "{}", called.body);
+   assert_eq!(
+      called.body.pointer("/error/code").and_then(Value::as_str),
       Some("AUTH_MISSING")
    );
 }
