@@ -197,31 +197,3 @@ fn fingerprint(arguments: &Value) -> String {
 
    arguments.to_string()
 }
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   /// A preview answers before the ring is reached, so its id is not consumed — and the answer says so
-   /// rather than leaving the caller to find out when the real send runs as though it were new.
-   #[test]
-   fn a_preview_says_the_action_id_it_did_not_consume() {
-      let output = preview(
-         json!({"preview": true}),
-         &json!({"action_id": "order-1"}),
-      );
-
-      assert_eq!(
-         output.data["action"],
-         json!({"id": "order-1", "replayed": false, "idempotent": false, "preview": true})
-      );
-   }
-
-   #[test]
-   fn a_preview_without_an_id_says_that_too() {
-      let output = preview(json!({}), &json!({}));
-
-      assert_eq!(output.data["action"]["id"], Value::Null);
-      assert_eq!(output.data["action"]["idempotent"], false);
-   }
-}

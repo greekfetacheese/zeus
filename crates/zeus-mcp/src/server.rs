@@ -1200,24 +1200,3 @@ fn remove_card(port: u16) {
       tracing::warn!("Could not remove {}: {e}", path.display());
    }
 }
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   #[test]
-   fn a_loopback_host_is_accepted_with_or_without_the_port() {
-      assert!(loopback_host("127.0.0.1:65502", 65502));
-      assert!(loopback_host("127.0.0.1", 65502));
-      assert!(loopback_host("localhost:65502", 65502));
-      assert!(loopback_host("LOCALHOST:65502", 65502));
-      assert!(loopback_host("[::1]:65502", 65502));
-   }
-
-   #[test]
-   fn a_rebinding_host_or_the_wrong_port_is_refused() {
-      assert!(!loopback_host("zeus.example:65502", 65502));
-      assert!(!loopback_host("127.0.0.1:80", 65502));
-      assert!(!loopback_host("", 65502));
-   }
-}

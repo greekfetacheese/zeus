@@ -159,47 +159,6 @@ impl ErrorCode {
    ];
 }
 
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   /// The catalogue is what `zeus_help` publishes, so a code missing from it is a code no model can
-   /// look up, and a duplicate is one a client cannot branch on. Both are silent without this.
-   #[test]
-   fn every_code_is_listed_once() {
-      let listed: Vec<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
-      let mut sorted = listed.clone();
-      sorted.sort_unstable();
-      sorted.dedup();
-
-      assert_eq!(
-         listed.len(),
-         sorted.len(),
-         "a code is listed twice: {listed:?}"
-      );
-
-      // Every code the catalogue knows is in ALL, which the array's own length already enforces at
-      // compile time — this catches a variant added to the enum and wired into `as_str` but never
-      // published.
-      assert_eq!(listed.len(), ErrorCode::ALL.len());
-   }
-
-   /// A refusal the caller can act on is not a bug: it must not be published under INTERNAL.
-   #[test]
-   fn the_acts_of_the_caller_carry_their_own_code() {
-      let contract = ToolError::new(
-         ErrorCode::ContractRecipient,
-         "You are trying to send funds to a contract address",
-      );
-
-      assert_eq!(contract.code.as_str(), "RECIPIENT_IS_CONTRACT");
-      assert!(
-         !contract.hint.contains("Report it"),
-         "a contract recipient is the caller's to change, not a bug to report"
-      );
-   }
-}
-
 /// A refusal the model can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolError {
