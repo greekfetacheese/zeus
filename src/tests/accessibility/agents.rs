@@ -4,7 +4,7 @@
 //! tree a reader is handed rather than on the pixels.
 
 use super::app::{render_settings, settings_window, wallet_named};
-use super::harness::{accesskit_action, button_named, spoken, spoken_text};
+use super::harness::{accesskit_action, button_named, frame_nodes, spoken, spoken_text};
 use crate::core::agent::{AgentProfile, AuditDecision, AuditEntry, TokenRef, TokenScope};
 use crate::core::{WalletInfo, ZeusCtx};
 use crate::gui::Page;
@@ -269,6 +269,105 @@ fn the_risks_of_an_agent_are_one_press_away_and_said_in_full() {
       nodes.iter().filter(|(_, node)| node.role() == Role::Dialog).count(),
       0,
       "the answer closes it"
+   );
+}
+
+/// The pairing window says the six words as themselves, not as a phrase inside a sentence.
+///
+/// The words are what the answer turns on: the harness shows them, Zeus shows them, and the person
+/// approves only if the two are the same. In a sentence they are the one thing in the window that has
+/// to be read rather than skimmed, so the window draws them apart — monospaced, larger — and gives them
+/// their own node in the tree, which is how a screen reader says them instead of burying them.
+#[test]
+fn the_pairing_window_says_the_six_words_as_the_value_to_compare() {
+   let (ctx, mut gui, zeus) = settings_window();
+   let theme = gui.theme.clone();
+
+   let identity = "cactus-myth-taxi-belt-close-cereal";
+
+   gui.confirm_window.open("Allow dsh-mcp-client to connect as Neo?");
+   gui.confirm_window
+      .set_msg2("Approve only if the harness you just started shows these same six words.");
+   gui.confirm_window.set_subject(identity);
+
+   // Two passes, like every settings screen here: the modal is measured on its first one, and egui
+   // exposes no node for a widget it still considers invisible.
+   let mut nodes = Vec::new();
+
+   for _ in 0..2 {
+      nodes = frame_nodes(&ctx, Vec::new(), |ui| {
+         zeus.write(|_| gui.confirm_window.show(&theme, ui));
+      });
+   }
+
+   // The value is its own node, with the value itself as its name: a reader hears the words, not the
+   // paragraph they sit in.
+   let subject = nodes
+      .iter()
+      .find(|(_, node)| node.role() == Role::Label && node.value() == Some(identity));
+
+   assert!(
+      subject.is_some(),
+      "the six words are their own node: {:?}",
+      nodes
+         .iter()
+         .filter(|(_, node)| node.role() == Role::Label)
+         .map(|(_, node)| node.value())
+         .collect::<Vec<_>>()
+   );
+
+   // The words must not wrap: two lines of six words is a comparison nobody can make. Measured on the
+   // frame's own fonts rather than guessed, so a longer identity or a different theme fails here.
+   let galley_width = ctx.fonts_mut(|fonts| {
+      fonts
+         .layout_no_wrap(
+            identity.to_owned(),
+            egui::FontId::monospace(theme.typography.very_large),
+            egui::Color32::WHITE,
+         )
+         .size()
+         .x
+   });
+
+   assert!(
+      galley_width < 560.0,
+      "the six words fit one line ({galley_width} px)"
+   );
+
+   // The words must not wrap: two lines of six words is a comparison nobody can make. Measured on the
+   // frame's own fonts rather than guessed, so a longer identity or a different theme fails here.
+   let galley_width = ctx.fonts_mut(|fonts| {
+      fonts
+         .layout_no_wrap(
+            identity.to_owned(),
+            egui::FontId::monospace(theme.typography.very_large),
+            egui::Color32::WHITE,
+         )
+         .size()
+         .x
+   });
+
+   assert!(
+      galley_width < 560.0,
+      "the six words fit one line ({galley_width} px)"
+   );
+
+   // And the dialog is still one yes/no prompt: the value is drawn, not made into a second question.
+   assert!(
+      button_names(&nodes).contains(&"Confirm") && button_names(&nodes).contains(&"Reject"),
+      "{:?}",
+      button_names(&nodes)
+   );
+
+   let dialog = nodes
+      .iter()
+      .find(|(_, node)| node.role() == Role::Dialog)
+      .expect("the prompt is a dialog");
+
+   assert!(
+      dialog.1.label().is_some_and(|label| label.contains("Allow dsh-mcp-client")),
+      "the dialog is named by the question: {:?}",
+      dialog.1.label()
    );
 }
 

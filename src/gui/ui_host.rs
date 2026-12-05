@@ -108,6 +108,10 @@ impl UiHost for GuiHost {
             return PromptOpen::Busy;
          }
 
+         if let Some(subject) = req.subject {
+            gui.confirm_window.set_subject(subject.value);
+         }
+
          if let Some(msg2) = req.msg2 {
             gui.confirm_window.set_msg2(msg2);
          }

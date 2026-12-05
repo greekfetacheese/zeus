@@ -90,7 +90,22 @@ pub struct SignRequest {
 pub struct ConfirmRequest {
    pub title: String,
    pub msg2: Option<String>,
+   /// A value the answer turns on, drawn apart from the prose.
+   ///
+   /// Some prompts ask a person to compare something character by character — a pairing's six words,
+   /// which are read back against a harness's own answer. In a sentence that is the one thing in the
+   /// window that has to be read rather than skimmed, and at the sentence's weight it is skimmed. The
+   /// window gives whatever arrives here its own line, monospaced and larger, and its own name in the
+   /// accessibility tree, so a screen reader says the value instead of burying it in prose.
+   pub subject: Option<ConfirmSubject>,
    pub from_dapp: bool,
+}
+
+/// A value a confirmation asks the person to compare, drawn as itself rather than as a sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmSubject {
+   /// The value, exactly as it must be compared: never reflowed, never abbreviated.
+   pub value: String,
 }
 
 /// The prompt surface `core` drives.

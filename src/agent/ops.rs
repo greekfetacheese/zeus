@@ -43,13 +43,14 @@ impl AgentOps for ZeusOps {
       identity: &str,
    ) -> OpsFuture<'_, PairDecision> {
       let title = format!("Allow {client} to connect as {profile}?");
-      let detail = format!(
-         "The identity is {identity} — approve only if the harness you just started shows these \
-          same words."
-      );
+      // The words are the comparison, so they are the subject rather than a phrase inside the sentence:
+      // the window draws them apart, monospaced, and a reader hears them as their own node.
+      let detail = "Approve only if the harness you just started shows these same six words.";
+      let identity = identity.to_owned();
 
       Box::pin(async move {
-         match crate::core::agent::settings::confirm(&title, Some(&detail)).await {
+         match crate::core::agent::settings::confirm_subject(&title, Some(detail), &identity).await
+         {
             Ok(()) => PairDecision::Approved,
             Err(SettingsError::Rejected) => PairDecision::Denied,
             Err(SettingsError::Busy) => PairDecision::Busy,

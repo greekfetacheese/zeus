@@ -15,7 +15,9 @@ use eframe::egui::{Align2, Color32, RichText, Ui, Vec2, vec2};
 use egui::{Order, Role, WidgetInfo};
 use std::time::{Duration, Instant};
 
-use egui_elements::{Button, Lightning, LightningSettings, Modal, ParticleLayer, Spinner, Theme};
+use egui_elements::{
+   Button, Label, Lightning, LightningSettings, Modal, ParticleLayer, Spinner, Theme,
+};
 
 /// The single-prompt gate shared by the authorising windows.
 ///
@@ -58,6 +60,11 @@ pub struct ConfirmWindow {
    pub confirm: Option<bool>,
    pub msg: String,
    pub msg2: Option<String>,
+   /// A value the answer turns on, drawn apart from the prose: its own line, monospaced, larger.
+   ///
+   /// The window stays general — most prompts are two sentences and two buttons — and this is the one
+   /// optional shape for the prompts whose answer is a comparison rather than an approval.
+   pub subject: Option<String>,
    /// When the prompt became visible. `None` skips the Confirm delay (in-app Zeus prompts).
    opened_at: Option<Instant>,
    pub size: (f32, f32),
@@ -71,6 +78,7 @@ impl ConfirmWindow {
          confirm: None,
          msg: String::new(),
          msg2: None,
+         subject: None,
          opened_at: None,
          size: (450.0, 250.0),
       }
@@ -103,6 +111,7 @@ impl ConfirmWindow {
       self.open = true;
       self.msg = msg.into();
       self.msg2 = None;
+      self.subject = None;
       // Previous Confirm/Reject must not auto-approve the next prompt
       // (connect and switch share this window).
       self.confirm = None;
@@ -116,6 +125,11 @@ impl ConfirmWindow {
 
    pub fn set_msg2(&mut self, msg: impl Into<String>) {
       self.msg2 = Some(msg.into());
+   }
+
+   /// Name the value the answer turns on, for the prompts that ask for a comparison.
+   pub fn set_subject(&mut self, subject: impl Into<String>) {
+      self.subject = Some(subject.into());
    }
 
    /// True while a confirmation is in flight: a flow holds the window's gate
@@ -200,6 +214,18 @@ impl ConfirmWindow {
                ui.spacing_mut().item_spacing.y = theme.spacing.md;
                ui.spacing_mut().item_spacing.x = theme.spacing.xl;
                ui.spacing_mut().button_padding = theme.button_padding;
+
+               if let Some(subject) = &self.subject {
+                  let text = RichText::new(subject)
+                     .monospace()
+                     .size(theme.typography.large)
+                     .color(theme.colors.warning);
+
+                  let response = ui.add(Label::text(text).wrap());
+                  response.widget_info(|| WidgetInfo::labeled(Role::Label, true, subject));
+
+                  ui.add_space(theme.spacing.sm);
+               }
 
                if let Some(msg) = &self.msg2 {
                   ui.label(RichText::new(msg).size(theme.typography.large));

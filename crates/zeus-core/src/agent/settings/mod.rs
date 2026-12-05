@@ -176,9 +176,32 @@ impl std::error::Error for SettingsError {}
 /// person answering can see the URL, address or value the title can only name. It waits, so the caller
 /// runs it off the frame path.
 pub async fn confirm(title: &str, detail: Option<&str>) -> Result<(), SettingsError> {
+   ask(title, detail, None).await
+}
+
+/// The same window, with a value the answer turns on drawn apart from the prose.
+///
+/// Used where the person is asked to compare something exactly — a pairing's six words — rather than
+/// to approve a sentence. Everything else about the prompt, the wait included, is `confirm`'s.
+pub async fn confirm_subject(
+   title: &str,
+   detail: Option<&str>,
+   subject: &str,
+) -> Result<(), SettingsError> {
+   ask(title, detail, Some(subject)).await
+}
+
+async fn ask(
+   title: &str,
+   detail: Option<&str>,
+   subject: Option<&str>,
+) -> Result<(), SettingsError> {
    match ui::host().open_confirm(ConfirmRequest {
       title: title.to_owned(),
       msg2: detail.map(str::to_owned),
+      subject: subject.map(|value| ui::ConfirmSubject {
+         value: value.to_owned(),
+      }),
       from_dapp: false,
    }) {
       PromptOpen::Opened => {}
