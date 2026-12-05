@@ -185,6 +185,38 @@ pub fn initialize(ops: &dyn AgentOps, requested: Option<&str>) -> Value {
    })
 }
 
+/// The handshake's answer for a client that has not paired yet.
+///
+/// Identical to [`initialize`] but for `serverInfo.version`: the build's own version is an `AgentOps`
+/// answer, and this is the one route that runs before there is a port to ask. The revision, the
+/// capabilities and the instructions are the whole of what a client needs to open, and none of them
+/// depend on a build.
+pub fn initialize_no_ops(requested: Option<&str>) -> Value {
+   let version = requested
+      .filter(|version| LEGACY_VERSIONS.iter().any(|known| known.eq_ignore_ascii_case(version)))
+      .unwrap_or(LEGACY_VERSION);
+
+   json!({
+      "protocolVersion": version,
+      "capabilities": capabilities(),
+      "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
+      "instructions": INSTRUCTIONS,
+   })
+}
+
+/// The discovery answer for a client that has not paired yet.
+pub fn discover_without_ops() -> Value {
+   json!({
+      "supportedVersions": [MODERN_VERSION],
+      "capabilities": capabilities(),
+      "instructions": INSTRUCTIONS,
+      "ttlMs": LIST_TTL_MS,
+      "cacheScope": "private",
+      "_meta": {meta::SERVER_INFO: {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")}},
+      "resultType": "complete",
+   })
+}
+
 /// The stateless revision's discovery answer, which this server has to implement.
 pub fn discover(ops: &dyn AgentOps) -> Value {
    json!({

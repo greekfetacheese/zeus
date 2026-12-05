@@ -264,6 +264,17 @@ impl Server {
       }
    }
 
+   /// The credential a request carried, when it carried one at all.
+   ///
+   /// `None` is not a failure here: the route behind this answers the handshake without one, and refuses
+   /// everything else itself. A header that is present but wrong is still a refusal.
+   fn credential(&self, header: Option<&str>) -> Result<Option<Caller>, Rejection> {
+      match header {
+         None => Ok(None),
+         Some(header) => self.welcome(Some(header)).map(Some),
+      }
+   }
+
    /// Authenticate one request, spend its rate budget and remember that the profile was used.
    fn welcome(&self, header: Option<&str>) -> Result<Caller, Rejection> {
       let now = now_secs();
@@ -293,6 +304,60 @@ impl Server {
    /// owner changes it.
    fn touch(&self, caller: &Caller, now: u64) {
       self.ctx.agent_profiles().mark_used(&caller.profile.id, now);
+   }
+
+   /// Answer the handshake when the request carried no credential.
+   ///
+   /// A client opens with `initialize` before it holds a token, and it builds its system prompt from the
+   /// answer — including the instructions. An endpoint that demanded the credential it is about to mint
+   /// here answered 401 to the handshake, so the client never got them, never learned it was supposed to
+   /// show anybody an identity, and the window it approved was the only thing either side ever said about
+   /// it. Only the handshake is open; every other method still authenticates first.
+   async fn serve_handshake(&self, headers: Headers, body: Value) -> Response {
+      let incoming = match Incoming::parse(body) {
+         Ok(incoming) => incoming,
+         Err(error) => return error_reply(None, &error),
+      };
+
+      if !matches!(incoming.method.as_str(), "initialize" | "server/discover") {
+         // The answer a credential-less request for anything else has always had: the handshake is the
+         // one thing an unpaired client may ask for, and the transport says so in its own words.
+         return refusal_reply(&Refusal::Anonymous(AuthError::Missing));
+      }
+
+      // A notification is owed no answer at all.
+      let Some(id) = incoming.id.clone() else {
+         return empty_reply(StatusCode::ACCEPTED);
+      };
+
+      // The era rules apply here too: the handshake is open, the protocol is not.
+      let era = match era::detect(&incoming.method, incoming.params.as_ref()) {
+         Ok(era) => era,
+         Err(error) => return error_reply(Some(&id), &error),
+      };
+
+      if let Err(error) = era::check_headers(
+         &era,
+         &headers,
+         &incoming.method,
+         object_name(&incoming).as_deref(),
+      ) {
+         return error_reply(Some(&id), &error);
+      }
+
+      let requested = incoming
+         .params
+         .as_ref()
+         .and_then(|params| params.get("protocolVersion"))
+         .and_then(Value::as_str);
+
+      let answer = if incoming.method == "initialize" {
+         types::initialize_no_ops(requested)
+      } else {
+         types::discover_without_ops()
+      };
+
+      json_reply(StatusCode::OK, &jsonrpc::result(id, answer))
    }
 
    /// Answer one message, from authentication to the body on the wire.
@@ -384,11 +449,16 @@ fn refuse(refusal: Refusal) -> Rejection {
 }
 
 fn routes(server: Arc<Server>) -> impl Filter<Extract = (Response,), Error = Infallible> + Clone {
+   // The handshake is answered before any credential exists, and it has to be: a harness builds its
+   // system prompt from the answer, including the server's own `instructions`, and a client that is told
+   // "no token" here never learns how to pair at all. So the route carries the header rather than
+   // requiring it, and `handle` decides from the method the body names — `initialize` and
+   // `server/discover` are open, everything else authenticates before it is parsed further.
    let mcp = warp::path("mcp")
       .and(warp::path::end())
       .and(warp::post())
       .and(with_admission(server.clone()))
-      .and(with_caller(server.clone()))
+      .and(with_credential(server.clone()))
       .and(warp::header::optional::<String>(
          "mcp-protocol-version",
       ))
@@ -704,10 +774,14 @@ fn with_admission(server: Arc<Server>) -> impl Filter<Extract = (), Error = Reje
       .untuple_one()
 }
 
-fn with_caller(server: Arc<Server>) -> impl Filter<Extract = (Caller,), Error = Rejection> + Clone {
+/// The credential, when the request carries one. A route that requires it refuses here; the handshake
+/// entry point does not, and says so by asking for this instead.
+fn with_credential(
+   server: Arc<Server>,
+) -> impl Filter<Extract = (Option<Caller>,), Error = Rejection> + Clone {
    warp::header::optional::<String>("authorization").and_then(move |header: Option<String>| {
       let server = server.clone();
-      async move { server.welcome(header.as_deref()) }
+      async move { server.credential(header.as_deref()) }
    })
 }
 
@@ -718,7 +792,7 @@ fn with_server(
 }
 
 async fn handle(
-   caller: Caller,
+   caller: Option<Caller>,
    protocol_version: Option<String>,
    method: Option<String>,
    name: Option<String>,
@@ -731,7 +805,10 @@ async fn handle(
       name,
    };
 
-   Ok(server.serve(caller, headers, body).await)
+   match caller {
+      Some(caller) => Ok(server.serve(caller, headers, body).await),
+      None => Ok(server.serve_handshake(headers, body).await),
+   }
 }
 
 /// The one resource a request can name, read by the URI in its params.

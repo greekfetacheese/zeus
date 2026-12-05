@@ -5155,6 +5155,71 @@ async fn a_lock_ends_the_sessions_and_the_listener_stays_up() {
    );
 }
 
+/// The handshake is answered without a credential, and it carries the pairing instructions.
+///
+/// A harness opens with `initialize` before it holds a token, and it builds its system prompt from the
+/// answer. This endpoint used to demand the credential it is about to mint here, so the client got 401
+/// where the instructions belong — and a model that was never told to show the identity confirmed a
+/// window nobody could compare.
+#[tokio::test]
+async fn the_handshake_is_answered_without_a_credential_and_carries_the_instructions() {
+   let fixture = Fixture::with(&[], &[]).await;
+
+   // A client that names a revision this build speaks is answered with its own, and every one of them
+   // is told how to pair.
+   for version in ["2025-11-25", "2024-11-05"] {
+      let body = json!({
+          "protocolVersion": version,
+          "capabilities": {},
+          "clientInfo": {"name": "tests"},
+      });
+      let reply = request(
+         fixture.port,
+         "POST",
+         "/mcp",
+         &[],
+         &call(1, "initialize", body),
+         None,
+      )
+      .await;
+
+      assert_eq!(
+         reply.status, 200,
+         "no token, and the handshake still answers"
+      );
+      assert_eq!(
+         reply.body.pointer("/result/protocolVersion").and_then(Value::as_str),
+         Some(version)
+      );
+      assert!(
+         reply
+            .body
+            .pointer("/result/instructions")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains("STOP and show the user this identity")),
+         "the pairing paragraph is what a client builds its prompt from: {}",
+         reply.body
+      );
+   }
+
+   // Everything else still authenticates first.
+   let listed = request(
+      fixture.port,
+      "POST",
+      "/mcp",
+      &[],
+      &call(2, "tools/list", json!({})),
+      None,
+   )
+   .await;
+
+   assert_eq!(listed.status, 401, "{}", listed.body);
+   assert_eq!(
+      listed.body.pointer("/error/code").and_then(Value::as_str),
+      Some("AUTH_MISSING")
+   );
+}
+
 /// A profile nobody created is named in the refusal, because the person who pasted the snippet is the
 /// only one who can compare the id with the one in Zeus — and an agent reading "no profile has that id"
 /// has nothing to say about it.

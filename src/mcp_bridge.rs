@@ -313,7 +313,16 @@ impl Bridge {
             }
          }
 
-         self.ensure_token(APPROVAL_WAIT)?;
+         // The handshake goes out before the pairing, and it must: the harness builds its prompt from the
+         // answer, and the answer is where Zeus says how to pair. Holding it behind the window meant the
+         // model was never told there was one — it confirmed an identity nobody had described to it.
+         // Nothing is authorised by it: an unpaired client is answered with the instructions and refused
+         // everything else, which is what makes this safe to send first.
+         let handshake = is_handshake(body);
+
+         if !handshake || self.token.is_some() {
+            self.ensure_token(APPROVAL_WAIT)?;
+         }
 
          let token = self.token.as_deref().unwrap_or_default();
 
@@ -739,6 +748,17 @@ fn set_era_header(
 }
 
 /// The era headers a modern request needs, taken from the body the stdio transport carries.
+/// Whether this message is the one that opens the connection.
+///
+/// `initialize` is the handshake revision's; `server/discover` says the same to a client that opens with
+/// the stateless one. Neither carries a credential, and neither may be held behind the pairing window.
+fn is_handshake(body: &Value) -> bool {
+   matches!(
+      body.get("method").and_then(Value::as_str),
+      Some("initialize") | Some("server/discover")
+   )
+}
+
 fn modern_headers(body: &Value) -> Option<(String, String, Option<String>)> {
    let method = body.get("method")?.as_str()?.to_owned();
 
@@ -1285,6 +1305,115 @@ Connection: close
          !error.contains("STOP and show the user this identity"),
          "a refusal is not a window: {error}"
       );
+   }
+
+   /// The handshake goes out before the pairing window, and carries no credential.
+   ///
+   /// This is where the instructions live, and a harness builds its prompt from them. Holding them behind
+   /// the window meant the model was never told to show anybody the identity — it approved a comparison
+   /// nobody had described to it — and the call it made instead failed with "call this tool again".
+   #[test]
+   fn the_handshake_is_forwarded_before_the_pairing_window() {
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+      listener.set_nonblocking(true).expect("a non-blocking listener");
+      let port = listener.local_addr().expect("an address").port();
+      let (sender, requests) = std::sync::mpsc::channel();
+
+      std::thread::spawn(move || {
+         let deadline = Instant::now() + Duration::from_secs(3);
+
+         while Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+               std::thread::sleep(Duration::from_millis(5));
+               continue;
+            };
+
+            let request = read_request(&mut stream);
+            let path = request
+               .split(|byte| *byte == b' ')
+               .nth(1)
+               .map(<[u8]>::to_vec)
+               .unwrap_or_default();
+
+            // The window is never answered: what this test watches is what the bridge asks for first.
+            let answer = if path.starts_with(b"/health") {
+               r#"{"status":"ok","nonce":"run-one"}"#.to_owned()
+            } else if path.starts_with(b"/pair") {
+               r#"{"state":"pending","identity":"canyon-rotate-violet-garnet-pigeon-ladder"}"#
+                  .to_owned()
+            } else {
+               r#"{"jsonrpc":"2.0","id":1,"result":{"instructions":"pair first"}}"#.to_owned()
+            };
+
+            let _ = sender.send(request);
+
+            let head = format!(
+               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+               answer.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(answer.as_bytes());
+         }
+      });
+
+      let dir = std::env::temp_dir().join(format!(
+         "zeus-mcp-bridge-handshake-{}",
+         std::process::id()
+      ));
+      std::fs::create_dir_all(&dir).expect("a directory");
+      let session = dir.join("mcp.json");
+
+      std::fs::write(
+         &session,
+         serde_json::to_vec(&json!({"port": port, "nonce": "run-one"})).expect("the card"),
+      )
+      .expect("a card");
+
+      let body = json!({
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "initialize",
+          "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "p"}}
+      });
+
+      let mut bridge = Bridge::new("p".to_owned(), Some(session)).expect("a bridge");
+      bridge.state = Some(dir.clone());
+
+      let answer = bridge.forward(&body.to_string(), &body).expect("the handshake is forwarded");
+
+      assert!(
+         answer.as_deref().is_some_and(|reply| reply.contains("pair first")),
+         "the listener's own answer: {answer:?}"
+      );
+
+      let mut saw_handshake = false;
+
+      while let Ok(bytes) = requests.recv_timeout(Duration::from_millis(300)) {
+         let request = String::from_utf8_lossy(&bytes).into_owned();
+
+         assert!(
+            !request.starts_with("POST /pair"),
+            "no window is opened for the handshake: {request}"
+         );
+
+         if request.starts_with("POST /mcp") {
+            saw_handshake = true;
+
+            let lower = request.to_lowercase();
+
+            assert!(
+               !lower.contains("bearer zk_"),
+               "the handshake carries no credential: {request}"
+            );
+         }
+      }
+
+      assert!(
+         saw_handshake,
+         "the handshake reached the listener"
+      );
+
+      let _ = std::fs::remove_dir_all(&dir);
    }
 
    /// A refused credential is re-presented, not re-minted.
