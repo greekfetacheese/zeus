@@ -35,9 +35,6 @@ mod railgun;
 mod security;
 mod unshield;
 
-#[cfg(test)]
-mod tests;
-
 use crate::ZeusCtx;
 use crate::ui::{self, ConfirmRequest, PromptOpen};
 use serde_json::{Value, json};

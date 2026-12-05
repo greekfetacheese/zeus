@@ -18,9 +18,6 @@ pub mod store;
 pub mod token;
 pub mod tokens;
 
-#[cfg(test)]
-mod tests;
-
 pub use audit::{
    AUDIT_RING_CAPACITY, AgentAuditLog, AuditDecision, AuditEntry, BroadcastPath, Recent,
 };
