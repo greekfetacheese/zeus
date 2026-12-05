@@ -14,6 +14,14 @@
 use std::fmt;
 use zeus_core::agent::{AgentProfile, AgentProfileId, AgentProfileStore, verify_token};
 
+/// How long one pairing's credential stands.
+///
+/// The bridge re-pairs on its own when a call is refused, so this is not a way to make people approve a
+/// window every time: it is the ceiling on what a credential taken out of the listener's memory is worth.
+/// Twelve hours is a working day — long enough that a harness is not interrupted, short enough that a
+/// process holding a copy has it until the next morning rather than for the life of the wallet.
+pub const SESSION_LIFETIME: u64 = 12 * 60 * 60;
+
 /// One authenticated caller: the profile whose credential matched.
 #[derive(Clone, Debug)]
 pub struct Caller {
@@ -81,7 +89,8 @@ impl AuthError {
          }
          Self::Disabled => "Turn the profile back on in Settings → Agents in Zeus.",
          Self::Expired => {
-            "Extend the credential's expiry in Settings → Agents in Zeus, or pair again."
+            "Pair the harness with Zeus again: a session lasts twelve hours, and a profile has its own \
+             expiry in Settings → Agents."
          }
       }
    }
@@ -113,6 +122,12 @@ pub(crate) fn authenticate(
       .iter()
       .find(|session| verify_token(&session.token_hash, token))
       .ok_or(AuthError::Unknown)?;
+
+   // A credential is the listener's memory, and its life is bounded here rather than by the profile: a
+   // process that lifted a copy of the token is holding something that stops working while it watches.
+   if now.saturating_sub(session.approved_at) >= SESSION_LIFETIME {
+      return Err(AuthError::Expired);
+   }
 
    let profile = store.profile(&session.profile).ok_or(AuthError::Unknown)?;
 
@@ -163,6 +178,9 @@ mod tests {
    }
 
    /// The session a pairing mints for one profile, and the token it hands the harness once.
+   ///
+   /// Approved now rather than at the epoch, so a session's twelve hours are the session's rather than
+   /// the fixture's: every test that does not mean to outlive one sees a fresh credential.
    fn session_for(profile: &AgentProfile) -> (SessionCredential, String) {
       let (token, hash) = generate_token();
 
@@ -171,7 +189,7 @@ mod tests {
             profile: profile.id.clone(),
             token_hash: hash,
             label: "a harness".to_owned(),
-            approved_at: 1,
+            approved_at: crate::now_secs(),
          },
          token.as_str().to_owned(),
       )
@@ -232,6 +250,42 @@ mod tests {
       )
       .expect("the pairing session");
       assert_eq!(caller.profile.id, profile.id);
+   }
+
+   /// A credential is worth twelve hours and no more, whatever the profile says.
+   ///
+   /// The profile's own expiry is the owner's ceiling on a credential; this is the listener's on its own
+   /// memory. A process holding a copy of a token is therefore holding something that stops working,
+   /// which is the whole of what a ceiling buys when the copy cannot be prevented.
+   #[test]
+   fn a_pairing_session_ages_out_on_its_own() {
+      let profile = profile();
+      let (store, _) = store_with(profile.clone());
+      let (session, token) = session_for(&profile);
+      let approved_at = session.approved_at;
+      let auth = Some(format!("Bearer {token}"));
+
+      assert!(
+         authenticate(
+            &store,
+            std::slice::from_ref(&session),
+            auth.as_deref(),
+            approved_at
+         )
+         .is_ok(),
+         "the credential works the instant it is minted"
+      );
+      assert_eq!(
+         authenticate(
+            &store,
+            &[session],
+            auth.as_deref(),
+            approved_at + SESSION_LIFETIME,
+         )
+         .err(),
+         Some(AuthError::Expired),
+         "and not one second past its twelve hours"
+      );
    }
 
    #[test]

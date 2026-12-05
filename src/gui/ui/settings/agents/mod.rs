@@ -802,8 +802,8 @@ impl AgentsUi {
       self.rename_for = None;
       self.connect.open();
       self.notice = Some(
-         "Profile created with nothing granted. Copy the Connect snippet below, then grant what it \
-          may do."
+         "Profile created with nothing granted, and asking before every action. Copy the Connect \
+          snippet below, then grant what it may do."
             .to_owned(),
       );
    }

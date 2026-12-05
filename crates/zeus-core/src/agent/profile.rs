@@ -101,10 +101,16 @@ pub struct AgentProfile {
 }
 
 impl AgentProfile {
-   /// A new, enabled profile in [`ProfileMode::Authorized`] with nothing granted yet.
+   /// A new, enabled profile in [`ProfileMode::ConfirmEach`] with nothing granted yet.
    ///
    /// Enabled on creation on purpose: the switch that matters is the grant, which starts empty. A
    /// profile that silently did nothing until a second switch was found would split one decision in two.
+   ///
+   /// The mode starts cautious. An autonomous mode is one a user turns on for a harness they trust, and
+   /// the cost of getting that backwards is a drained wallet rather than a second press: the window is
+   /// the last thing between a granted agent and the money, and a credential a same-user process can
+   /// lift would otherwise be a credential nobody ever has to confirm. Turning it off is one switch on
+   /// the Wallets screen, and the page says what turning it off means.
    pub fn new(label: impl Into<String>, created_at: u64) -> Self {
       Self {
          id: AgentProfileId::generate(),
@@ -112,7 +118,7 @@ impl AgentProfile {
          created_at,
          last_used_at: None,
          enabled: true,
-         mode: ProfileMode::Authorized,
+         mode: ProfileMode::ConfirmEach,
          max_slippage_bps: MAX_SLIPPAGE_BPS,
          max_price_impact_bps: DEFAULT_MAX_PRICE_IMPACT_BPS,
          max_transfer_shortfall_bps: DEFAULT_MAX_TRANSFER_SHORTFALL_BPS,
@@ -249,13 +255,18 @@ impl fmt::Display for AgentProfileId {
 }
 
 /// How a granted capability acts.
+///
+/// The default is the cautious one. A mode that confirms is what stands between a granted agent and the
+/// money when the alternative is a credential a same-user process can read: an autonomous mode is a
+/// choice a user makes for a harness they trust, and a default that made it for them would be the
+/// difference between a press and a drained wallet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileMode {
    /// The grant is the authorisation: a granted capability runs with no prompt.
-   #[default]
    Authorized,
-   /// A cautious opt-in: every state change raises the in-app prompt, as the app does today.
+   /// Every state change raises the in-app prompt, as the app does today. The default.
+   #[default]
    ConfirmEach,
 }
 

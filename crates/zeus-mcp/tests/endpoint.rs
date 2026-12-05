@@ -106,7 +106,11 @@ impl Fixture {
          ctx.wallet_info_cache.ordered_vec.push(info);
       });
 
+      // The double is a harness that runs on its grant, which is what most of these tests are about.
+      // A new credential is cautious now, and the prompt that would raise has no window to open in a
+      // test; the mode's own behaviour is exercised in `zeus_core`'s agent tests.
       let mut profile = AgentProfile::new("test harness", 0);
+      profile.mode = ProfileMode::Authorized;
 
       for screen in screens {
          profile.screens.insert(

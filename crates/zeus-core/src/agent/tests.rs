@@ -44,7 +44,6 @@ fn bob() -> Address {
 /// A profile with every shape the document can hold: two wallets, both scopes, both allowlists, a screen.
 fn sample_profile() -> AgentProfile {
    let mut profile = AgentProfile::new("Claude Code — laptop", 1_700_000_000);
-   profile.mode = ProfileMode::ConfirmEach;
    profile.export_dir = Some(PathBuf::from("/tmp/zeus-exports"));
 
    let mut caps = BTreeSet::new();
@@ -103,8 +102,8 @@ fn a_new_profile_grants_nothing_and_offers_the_swap_ui_maximum() {
    assert!(profile.enabled);
    assert_eq!(
       profile.mode,
-      ProfileMode::Authorized,
-      "the default is no prompts; a grant that prompts is the cautious opt-in"
+      ProfileMode::ConfirmEach,
+      "a new credential asks before every action; autonomy is the opt-in"
    );
    assert_eq!(profile.max_slippage_bps, MAX_SLIPPAGE_BPS);
    assert_eq!(

@@ -43,12 +43,18 @@ covers the whole commitment and it is easier to read back than a hex code. The h
 server's own instructions, to show you that identity and stop; when a call answers "STOP and show the
 user this identity", the agent puts the words in front of you. **Approve the window only if the words
 there and the words it showed you are the same** — that is what ties the window you are looking at to
-the harness you just started. A yes is traded, once, for a token the listener keeps in memory; the
-bridge keeps its copy in the harness's own state directory (`$XDG_STATE_HOME/zeus/mcp/`, or
-`%LOCALAPPDATA%\zeus\mcp` on Windows — owner-only) beside the run that minted it. Zeus forgets every
-one of them on restart, and locking the vault ends them at once, so the next call asks for a new approval. The card itself is a
-rendezvous — a port and a run name — and carries no credential. The profile id in the command is not a
-secret.
+the harness you just started. A yes is traded, once, for a token the listener keeps in memory.
+
+**Nothing is written to disk.** The bridge keeps that token in its own process and nowhere else, so a
+restart pairs again — one window per Zeus run, which is what buys the property that reading a disk buys
+a thief nothing. It used to keep the token under `$XDG_STATE_HOME/zeus/mcp/` (`%LOCALAPPDATA%\zeus\mcp`
+on Windows), owner-only; a file like that is readable by any process running as you, and a credential
+that outlives the wallet it can spend is the wrong thing to leave lying around. A stale one from an
+older build is removed on the next pairing. Zeus forgets every session on restart, locking the vault
+ends them at once, and even without either a session is worth **twelve hours** and no more. The bridge
+re-pairs on its own when one is refused, so what that costs is a window only at the start of a run. The
+card itself is a rendezvous — a port and a run name — and carries no credential. The profile id in the
+command is not a secret.
 
 | Harness | Transport | What to paste |
 |---|---|---|
@@ -87,6 +93,14 @@ A **write that moves money** runs the app's own screens:
 the grant's allowlist, the recipient screen, the wallet lock, the app's confirmation window when the
 profile asks for every change, and the app's record. A granted write with no prompt is announced out
 loud and written to the activity ring.
+
+**A new agent asks before every action**, and that is the mode to keep on. The window is the last thing
+between a granted agent and the money, and the reason it matters is the one the disk does not show: a
+process running as you can ask Zeus for its own pairing, so the grant is what bounds an agent and the
+window is what makes each action yours. Turn it off — **Ask before every action** on the agent's Wallets
+screen — only for a harness you trust with the whole of what it was granted; a granted write then runs
+on its own authority, announced and recorded, with no press in between. Neither the ceilings below nor
+any other check changes with the mode.
 
 Two ceilings bound every agent action, in either mode, both read from the grant and both measured
 against what the tool was promised rather than against a price:

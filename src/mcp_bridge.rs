@@ -18,6 +18,14 @@
 //! check and nothing to check them against. So a call that finds the window open answers with the words
 //! and an instruction to stop, and the person approves the same words on both sides.
 //!
+//! **Nothing is written down.** The approval this run collects lives in this process and nowhere else,
+//! so a bridge that restarts pairs again — which costs a window once per Zeus run, and buys the property
+//! that reading a disk buys a thief nothing. A token in a file is a token any process running as the
+//! owner can read, and a wallet granted to an agent is exactly the thing worth stealing; the file was a
+//! credential with a shorter life than the wallet, no protection, and one line of reading standing
+//! between it and every send the grant allows. A pairing window per start is the cheaper half of that
+//! trade, and it is the half a person can see.
+//!
 //! Nothing is printed to stdout except the MCP responses; diagnostics go to stderr.
 
 use serde_json::{Value, json};
@@ -26,7 +34,6 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use zeus_core::agent::generate_nonce;
 use zeus_core::persisted::{PersistedFile, file_path};
-use zeus_core::{restrict_dir_to_owner, write_private_atomic};
 use zeus_eth::alloy_primitives::{hex, keccak256};
 use zeus_mcp::BridgeSession;
 
@@ -54,12 +61,10 @@ const APPROVAL_WAIT: Duration = Duration::from_secs(20);
 /// How often the bridge asks whether the window was answered.
 const PAIR_POLL: Duration = Duration::from_millis(250);
 
-/// The directory this harness keeps its collected token in, under the user's own state root.
+/// The directory an older build wrote a held credential into, under the owner's own state root.
 ///
-/// Not Zeus's `data/`: that directory is what this design keeps free of credentials, and the card the
-/// harness is pointed at lives in it. The token is still a bearer secret, so it is stored where the
-/// harness's own state belongs — owner-only, one file per profile — and it is worth nothing outside
-/// the Zeus run that minted it.
+/// Nothing is kept any more, and the file is swept when a run pairs or resets: a token left behind by an
+/// older build is still a token, and the file a reader would reach for is the one worth removing.
 const STATE_DIR_NAME: &str = "zeus";
 
 /// The arguments one bridge process was started with.
@@ -211,12 +216,12 @@ struct Bridge {
    /// The identity Zeus rendered for this commitment, so the answer, and any error after it, can show
    /// the person the words the window is asking them to compare.
    identity: String,
-   /// The credential this run collected.
+   /// The credential this run collected. Memory only: a restart asks again.
    token: Option<String>,
-   /// The listener run the token belongs to, so a file written for a Zeus that has since restarted is
-   /// not even tried.
+   /// The listener run the token belongs to. Nothing is kept across runs, so this names the run a
+   /// collected credential is worth anything in.
    run: String,
-   /// Where this harness keeps that token, resolved once at start.
+   /// The directories an older build wrote a token into, swept when a run is refused or reset.
    state: Option<PathBuf>,
 }
 
@@ -256,12 +261,8 @@ impl Bridge {
          self.port = card.port;
          self.run = card.nonce;
 
-         // A token this harness collected from this same Zeus run needs no window at all.
-         if let Some(token) = self.load_paired() {
-            self.token = Some(token);
-            return;
-         }
-
+         // Nothing is kept, so this is the window of a run rather than of a call: asked at start, so
+         // the person is already looking at Zeus by the time the harness needs an answer.
          let _ = self.ask();
       }
    }
@@ -377,7 +378,7 @@ impl Bridge {
                let token = self.claim()?;
 
                self.token = Some(token);
-               self.keep_paired();
+               self.forget_paired();
                return Ok(());
             }
             // The window is up and nobody has answered it. This is an answer rather than an error:
@@ -496,58 +497,18 @@ impl Bridge {
       self.identity.clear();
    }
 
-   /// The one file this profile's approval is remembered in.
-   fn paired_path(&self) -> Option<PathBuf> {
-      self.state.as_ref().map(|dir| dir.join(format!("bridge-{}.json", self.profile)))
-   }
-
-   /// The token this harness collected from the Zeus run that is answering now.
+   /// Remove a credential an older build wrote down.
    ///
-   /// A token minted by a previous run is worthless — Zeus forgot it on exit — so a file that names
-   /// another run is not even tried, and the approval it recorded is asked for again.
-   fn load_paired(&self) -> Option<String> {
-      let bytes = std::fs::read(self.paired_path()?).ok()?;
-      let kept: Value = serde_json::from_slice(&bytes).ok()?;
-
-      if kept.get("run").and_then(Value::as_str) != Some(self.run.as_str()) {
-         return None;
-      }
-
-      kept.get("token").and_then(Value::as_str).map(str::to_owned)
-   }
-
-   /// Keep the collected token, owner-only, so the next bridge process asks no window.
-   fn keep_paired(&self) {
-      let Some(path) = self.paired_path() else {
+   /// Nothing is kept any more — a restart pairs again, which is a window once per Zeus run rather than
+   /// a token on a disk — but a file written by an earlier build is still a token, so it is taken away
+   /// wherever one could have been written. Best effort: a file that cannot be removed is not a reason
+   /// to refuse a call, and the token it holds is one Zeus has forgotten anyway.
+   fn forget_paired(&self) {
+      let Some(dir) = self.state.as_ref() else {
          return;
       };
-      let kept = json!({
-         "run": self.run,
-         "profile": self.profile,
-         "token": self.token,
-      });
 
-      if let Some(parent) = path.parent() {
-         if let Err(error) = std::fs::create_dir_all(parent) {
-            eprintln!("zeus mcp bridge: could not keep the connection: {error}");
-            return;
-         }
-
-         // A token in a world-readable directory is a token anybody can read: the file is 0600, but
-         // the directories above it must not be traversable either. Both levels, because the parent
-         // `zeus/` is created by the same call and would otherwise keep the umask's 0775.
-         for directory in [Some(parent), parent.parent()].into_iter().flatten() {
-            if let Err(error) = restrict_dir_to_owner(directory) {
-               eprintln!("zeus mcp bridge: could not restrict the state directory: {error}");
-            }
-         }
-      }
-
-      let bytes = serde_json::to_vec_pretty(&kept).unwrap_or_default();
-
-      if let Err(error) = write_private_atomic(&path, &bytes) {
-         eprintln!("zeus mcp bridge: could not keep the connection: {error}");
-      }
+      let _ = std::fs::remove_file(dir.join(format!("bridge-{}.json", self.profile)));
    }
 
    /// Drop the harness's state directory when the token was the only thing in it.
@@ -561,13 +522,6 @@ impl Bridge {
 
       if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none()) {
          let _ = std::fs::remove_dir(dir);
-      }
-   }
-
-   /// Drop the kept token, so a refused or expired one is never read again.
-   fn forget_paired(&self) {
-      if let Some(path) = self.paired_path() {
-         let _ = std::fs::remove_file(path);
       }
    }
 
@@ -607,11 +561,10 @@ impl Bridge {
    }
 }
 
-/// The directory a harness keeps its own state in, portably.
+/// The directory an older build kept a token in, portably.
 ///
 /// `XDG_STATE_HOME` on unix when it is set, `%LOCALAPPDATA%` on Windows. `None` when the environment
-/// names no user directory at all: the bridge then keeps nothing, so the next start asks again rather
-/// than writing a credential somewhere it cannot protect.
+/// names no user directory at all, which is now the difference between sweeping a stale file and not.
 fn state_dir() -> Option<PathBuf> {
    #[cfg(windows)]
    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -1121,8 +1074,14 @@ Connection: close
       let _ = hook.join();
    }
 
+   /// Nothing this process collects is written down, and a file an older build left behind is taken
+   /// away rather than read.
+   ///
+   /// This is the property the whole change exists for: a token on a disk is a token every process
+   /// running as the owner can read, and that process should have to make a window appear in front of
+   /// the owner instead.
    #[test]
-   fn a_collected_token_is_kept_for_its_own_run_and_forgotten_by_a_new_one() {
+   fn a_collected_token_is_never_written_down() {
       let dir = std::env::temp_dir().join(format!(
          "zeus-mcp-bridge-kept-{}",
          std::process::id()
@@ -1132,62 +1091,37 @@ Connection: close
 
       std::fs::write(&session, b"{}").expect("a card");
 
+      // What an earlier build wrote, and what this one has to sweep.
+      let stale = dir.join("bridge-p.json");
+      std::fs::write(&stale, br#"{"run":"run-one","token":"zk_old"}"#).expect("the stale file");
+
       let mut bridge = Bridge::new("p".to_owned(), Some(session.clone())).expect("a bridge");
 
       bridge.state = Some(dir.clone());
       bridge.run = "run-one".to_owned();
-      bridge.token = Some("zk_kept".to_owned());
-      bridge.keep_paired();
+      bridge.token = Some("zk_collected".to_owned());
+      bridge.forget_paired();
 
-      let kept = dir.join("bridge-p.json");
       assert!(
-         kept.exists(),
-         "the approval is kept beside the harness"
+         !stale.exists(),
+         "a credential an older build wrote is removed, not kept"
       );
 
-      #[cfg(unix)]
-      {
-         use std::os::unix::fs::PermissionsExt;
-
-         let file = std::fs::metadata(&kept).expect("the kept file");
-         let parent = std::fs::metadata(&dir).expect("the state directory");
-
-         assert_eq!(
-            file.permissions().mode() & 0o777,
-            0o600,
-            "the token is owner-only"
-         );
-         assert_eq!(
-            parent.permissions().mode() & 0o777,
-            0o700,
-            "the directory that holds it is owner-only too"
-         );
-      }
-
-      let mut again = Bridge::new("p".to_owned(), Some(session.clone())).expect("a bridge");
-
-      again.state = Some(dir.clone());
-      again.run = "run-one".to_owned();
-
-      assert_eq!(again.load_paired().as_deref(), Some("zk_kept"));
-
-      // A token that belongs to the previous Zeus run is not even tried: the card names the new run.
-      again.run = "run-two".to_owned();
-      assert_eq!(again.load_paired(), None);
-
-      again.run = "run-one".to_owned();
-      again.forget_paired();
+      // Nothing is left in the directory for a reader to find, so a second process starts at a window
+      // like the first one did.
       assert!(
-         !kept.exists(),
-         "a refused credential is dropped, not kept"
+         std::fs::read_dir(&dir).is_ok_and(|mut entries| {
+            entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == "mcp.json"))
+         }),
+         "the state directory holds the card, and no credential"
       );
 
       let _ = std::fs::remove_dir_all(&dir);
    }
 
-   /// The state directory is a user directory, never Zeus's own data folder.
+   /// The directory a sweep looks in is a user directory, never Zeus's own data folder.
    #[test]
-   fn the_kept_token_lives_under_the_user_state_root_and_not_in_zeus_data() {
+   fn the_swept_directory_lives_under_the_user_state_root_and_not_in_zeus_data() {
       let Some(dir) = state_dir() else {
          return;
       };

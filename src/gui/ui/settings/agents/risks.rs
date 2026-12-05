@@ -34,16 +34,18 @@ const PROTECTED: &[(&str, &str)] = &[
    ),
    (
       "A stale credential",
-      "Nothing long-lived is stored. A token lives in the listener's memory, ends when Zeus restarts \
-       or the vault locks, and the harness's copy names the run that minted it.",
+      "Nothing long-lived is stored. A token lives in the listener's memory and in the harness's own \
+       process, and it ends when Zeus restarts or the vault locks — so there is no file for a reader to \
+       lift and no credential to replay tomorrow.",
    ),
 ];
 
 const NOT_PROTECTED: &[(&str, &str)] = &[
    (
       "A process running as you",
-      "With the vault unlocked, another program running as your user can read the harness's kept token \
-       or ask for its own pairing and get a window drawn.",
+      "With the vault unlocked, another program running as your user can ask for its own pairing — a \
+       window is drawn for it, so it is yours to refuse. What bounds an agent is the grant; the window \
+       is what makes each action yours.",
    ),
    (
       "An agent inside a broad grant",
@@ -52,8 +54,9 @@ const NOT_PROTECTED: &[(&str, &str)] = &[
    ),
    (
       "An action that never asked",
-      "A profile that does not ask before every action runs its writes on its own authority. Each one \
-       is announced and recorded in Activity, but no window stands between it and the wallet.",
+      "A new agent asks before every action; a profile that has that turned off runs its writes on its \
+       own authority. Each one is announced and recorded in Activity, but no window stands between it \
+       and the wallet.",
    ),
    (
       "A ceiling you moved",

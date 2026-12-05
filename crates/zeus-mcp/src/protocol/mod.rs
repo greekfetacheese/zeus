@@ -51,7 +51,12 @@ Pairing comes first. The first call of a run opens a confirmation window in Zeus
    as it was given ('word-word-word-word-word-word'), tell the user it is the identity Zeus is showing \
    and that approving it is what lets you act on the wallet, and then stop — no tool calls and no \
    further answer until they have answered. Zeus raises its window in front of them when it opens, so \
-   the words matching on both sides is the whole check.";
+   the words matching on both sides is the whole check.
+
+Writes ask first. A new agent is in the mode where every state change opens Zeus's own confirmation \
+   window, so a write may answer USER_ACTION_REQUIRED with the window already up: tell the user which \
+   action is waiting for them there, and stop rather than retrying until they have answered. The grant \
+   is still the bound — the window shows what the call was admitted under, it does not widen it.";
 
 /// The `_meta` keys the modern era defines, spelled once so a typo cannot split them.
 pub mod meta {

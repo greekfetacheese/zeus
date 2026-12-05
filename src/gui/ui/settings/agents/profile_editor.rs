@@ -278,7 +278,8 @@ impl ProfileEditor {
    fn mode(&mut self, profile: &mut AgentProfile, theme: &Theme, ui: &mut Ui) -> bool {
       let mut confirm_each = profile.mode == ProfileMode::ConfirmEach;
 
-      let sentence = "When on, a granted action opens Zeus's own confirmation window instead of running on its own.";
+      let sentence = "When on — and it is on for a new agent — a granted action opens Zeus's own \
+         confirmation window instead of running on its own.";
 
       // The sentence rides on the chip beside the switch, not on a line under it: this row sits at the
       // top of the Wallets screen, and the paragraph was the first thing a reader had to get past.
