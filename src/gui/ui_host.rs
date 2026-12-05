@@ -111,7 +111,11 @@ impl UiHost for GuiHost {
          if let Some(msg2) = req.msg2 {
             gui.confirm_window.set_msg2(msg2);
          }
-         gui.request_repaint();
+
+         // Raised from a worker, so the window can be behind the harness the person is typing in — and
+         // hidden in the tray besides. The other two authorising prompts raise the window for the same
+         // reason; this one used to be the only one that could appear without it.
+         gui.bring_to_front();
          PromptOpen::Opened
       })
    }
@@ -127,6 +131,13 @@ impl UiHost for GuiHost {
    fn notify_pending(&self, title: &str, kind: NotificationType) {
       SHARED_GUI.write(|gui| {
          gui.notification.open_with_spinner(title.to_string(), kind);
+         gui.request_repaint();
+      });
+   }
+
+   fn dismiss_pending(&self) {
+      SHARED_GUI.write(|gui| {
+         gui.notification.reset();
          gui.request_repaint();
       });
    }
@@ -147,6 +158,19 @@ impl UiHost for GuiHost {
             kind,
             Some(tx),
          );
+         gui.request_repaint();
+      });
+   }
+
+   fn announce(&self, message: &str) {
+      // Queued, not written to the frame's slot: this is called from an agent's own task, and two
+      // actions can finish between two frames. The queue wakes the window for each sentence it adds.
+      SHARED_GUI.write(|gui| gui.announce_from_host(message));
+   }
+
+   fn set_bundler_url(&self, url: String) {
+      SHARED_GUI.write(|gui| {
+         gui.shield_ui.set_bundler_url(url);
          gui.request_repaint();
       });
    }

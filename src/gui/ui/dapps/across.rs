@@ -5,8 +5,9 @@ use crate::core::persisted::{PersistedFile, ensure_data_dir, file_path};
 use crate::core::types::EnsRecipientGuard;
 use crate::core::urls::ZeusUrl;
 use crate::core::{
-   BridgeParams, DecodedEvent, SendTxOptions, SendTxRequest, TransactionAnalysis, ZeusContext,
-   ZeusCtx, read_recipient_account, refuse_contract_recipient, send_transaction,
+   AgentEnv, Amount, BridgeParams, DecodedEvent, SendTxOptions, SendTxRequest, TransactionAnalysis,
+   TransactionRich, TxPromise, ZeusContext, ZeusCtx, read_recipient_account,
+   refuse_contract_recipient, send_transaction,
 };
 use crate::gui::ui::common::notices;
 use crate::gui::{
@@ -60,7 +61,7 @@ const BLOCK_TIMEOUT: u64 = 10;
 /// How long a deposit waits for its fill on the destination chain before the outcome is reported.
 ///
 /// The fill deadline the API suggests is far higher, so this is the wait the user is actually in.
-const FILL_WAIT_SECS: u64 = 300;
+pub(crate) const FILL_WAIT_SECS: u64 = 300;
 
 const ACROSS_URL: &str = "https://across.to";
 
@@ -1209,6 +1210,7 @@ impl AcrossBridge {
 
          match across_bridge(
             ctx,
+            AgentEnv::user(),
             from_chain,
             to_chain,
             deadline,
@@ -1243,6 +1245,60 @@ impl AcrossBridge {
          }
       });
       Ok(())
+   }
+
+   /// The Across API the page would call, as the agent port reads it.
+   ///
+   /// A URL can carry a provider key, so only its host ever leaves this module.
+   pub(crate) fn agent_api_url(&self) -> &str {
+      &self.settings.api_url
+   }
+
+   /// Whether the page asks the Across API for a fee, as the agent port reads it.
+   pub(crate) fn agent_use_api(&self) -> bool {
+      self.settings.use_api
+   }
+
+   /// The cut the page takes when it is not asking the API, as the agent port reads it.
+   pub(crate) fn agent_fee_to_pay(&self) -> f64 {
+      self.settings.fee_to_pay
+   }
+
+   /// The endpoint the page ships with, so a reader can tell a chosen one from the stock one.
+   pub(crate) fn agent_default_api_url() -> String {
+      Settings::default().api_url
+   }
+
+   /// Write the two fields the agent port may set, save them, and keep the page in step.
+   ///
+   /// The save happens before the page's copy is replaced, so a file that cannot be written leaves both
+   /// the dialog and the agent's answer agreeing that nothing changed.
+   pub(crate) fn apply_agent_settings(
+      &mut self,
+      api_url: Option<String>,
+      use_api: Option<bool>,
+   ) -> Result<Vec<&'static str>, anyhow::Error> {
+      let mut next = self.settings.clone();
+      let mut changed = Vec::new();
+
+      if let Some(url) = api_url {
+         next.api_url = url;
+         changed.push("api_url");
+      }
+
+      if let Some(use_api) = use_api {
+         next.use_api = use_api;
+         changed.push("use_api");
+      }
+
+      if changed.is_empty() {
+         return Ok(changed);
+      }
+
+      save_settings(next.clone())?;
+      self.settings = next;
+
+      Ok(changed)
    }
 }
 
@@ -1389,8 +1445,9 @@ fn api_host(url: &str) -> &str {
 /// bridge rather than send funds it cannot vouch for.
 const RECIPIENT_UNVERIFIABLE_MSG: &str = "Zeus could not check the recipient on the destination chain, so the bridge was not sent. Check that network's RPC in Settings and try again.";
 
-async fn across_bridge(
+pub(crate) async fn across_bridge(
    ctx: ZeusCtx,
+   env: AgentEnv,
    chain: ChainId,
    dest_chain: ChainId,
    deadline: u32,
@@ -1400,29 +1457,7 @@ async fn across_bridge(
    call_data: Bytes,
    input_amount: NumericValue,
    recipient_guard: Option<EnsRecipientGuard>,
-) -> Result<(), anyhow::Error> {
-   // First thing first: a bridge recipient lives on the destination chain, so the
-   // screen must read that chain. A recipient Zeus cannot check is refused outright —
-   // sending unscreened would make this guard depend on which RPCs happen to be up.
-   let client = ctx.get_client(dest_chain.id()).await.map_err(|e| {
-      tracing::error!(
-         "Could not open a client for the destination chain: {:?}",
-         e
-      );
-      anyhow!(RECIPIENT_UNVERIFIABLE_MSG)
-   })?;
-
-   let recipient_account =
-      read_recipient_account(&client, dest_chain.id(), recipient).await.map_err(|e| {
-         tracing::error!(
-            "Failed to read the destination-chain recipient: {:?}",
-            e
-         );
-         anyhow!(RECIPIENT_UNVERIFIABLE_MSG)
-      })?;
-
-   refuse_contract_recipient(recipient, recipient_account)?;
-
+) -> Result<TransactionRich, anyhow::Error> {
    // Across protocol is very fast on filling the orders
    // So we get the latest block from the destination chain now so we dont miss it and the progress window stucks
    let from_block = Arc::new(Mutex::new(None));
@@ -1444,6 +1479,133 @@ async fn across_bridge(
          }
       }
    });
+
+   let rich = send_bridge_deposit(
+      ctx.clone(),
+      env,
+      chain,
+      dest_chain,
+      from,
+      recipient,
+      interact_to,
+      call_data,
+      input_amount,
+      recipient_guard,
+   )
+   .await?;
+
+   // Update the sender's balance
+   let ctx_clone = ctx.clone();
+   crate::runtime::rt().spawn(async move {
+      let manager = ctx_clone.balance_manager();
+      match manager
+         .update_eth_balance(ctx_clone.clone(), chain.id(), vec![from], true)
+         .await
+      {
+         Ok(_) => {}
+         Err(e) => {
+            tracing::error!("Failed to update ETH balance: {}", e);
+         }
+      }
+
+      ctx_clone.update_public_data(chain.id(), from);
+   });
+
+   // The deposit is out and the wait that follows it is the long one, so the window says what
+   // it is waiting for. Nothing cancels the poll, and the sentence says so.
+   SHARED_GUI.write(|gui| {
+      gui.loading_window.open(format!(
+         "Deposit submitted. Waiting for the funds on the {} chain, up to {} minutes. This cannot be cancelled.",
+         dest_chain.name(),
+         FILL_WAIT_SECS / 60
+      ));
+      gui.request_repaint();
+   });
+
+   let filled = wait_for_fill(
+      ctx.clone(),
+      dest_chain,
+      recipient,
+      from_block,
+      deadline,
+   )
+   .await;
+
+   // The window that said "waiting for the funds" is closed whichever way the wait ended: it is the
+   // last thing this flow opened, and nothing after it resets the spinner.
+   SHARED_GUI.write(|gui| {
+      gui.loading_window.reset();
+      gui.request_repaint();
+   });
+
+   filled?;
+
+   // update the recipients balance if needed
+   let exists = ctx.wallet_exists(recipient);
+   crate::runtime::rt().spawn(async move {
+      let manager = ctx.balance_manager();
+
+      if exists {
+         match manager
+            .update_eth_balance(
+               ctx.clone(),
+               dest_chain.id(),
+               vec![recipient],
+               true,
+            )
+            .await
+         {
+            Ok(_) => {}
+            Err(e) => {
+               tracing::error!("Failed to update ETH balance: {}", e);
+            }
+         }
+
+         ctx.update_public_data(dest_chain.id(), recipient);
+      }
+   });
+
+   Ok(rich)
+}
+
+/// One bridge deposit: the destination screen, the simulation, and the broadcast.
+///
+/// Split from the flow above because the wait that follows it is the page's progress, not the deposit: an
+/// agent's call has to be answerable while the money is still crossing, and the funds are on their way
+/// whether or not this process watches for them land.
+pub(crate) async fn send_bridge_deposit(
+   ctx: ZeusCtx,
+   env: AgentEnv,
+   chain: ChainId,
+   dest_chain: ChainId,
+   from: Address,
+   recipient: Address,
+   interact_to: Address,
+   call_data: Bytes,
+   input_amount: NumericValue,
+   recipient_guard: Option<EnsRecipientGuard>,
+) -> Result<TransactionRich, anyhow::Error> {
+   // First thing first: a bridge recipient lives on the destination chain, so the
+   // screen must read that chain. A recipient Zeus cannot check is refused outright —
+   // sending unscreened would make this guard depend on which RPCs happen to be up.
+   let client = ctx.get_client(dest_chain.id()).await.map_err(|e| {
+      tracing::error!(
+         "Could not open a client for the destination chain: {:?}",
+         e
+      );
+      anyhow!(RECIPIENT_UNVERIFIABLE_MSG)
+   })?;
+
+   let recipient_account =
+      read_recipient_account(&client, dest_chain.id(), recipient).await.map_err(|e| {
+         tracing::error!(
+            "Failed to read the destination-chain recipient: {:?}",
+            e
+         );
+         anyhow!(RECIPIENT_UNVERIFIABLE_MSG)
+      })?;
+
+   refuse_contract_recipient(recipient, recipient_account)?;
 
    let mev_protect = false;
    let source_is_zeus = true;
@@ -1490,9 +1652,12 @@ async fn across_bridge(
    )
    .await?;
    tx_analysis.set_block_number(simulated.block_number);
-   tx_analysis.set_main_event(DecodedEvent::Bridge(params));
+   // The destination promise is what the deposit's own log says will arrive there; the source chain can
+   // only be simulated, so this is the bridge's measured value rather than a public balance delta.
+   tx_analysis.set_measured_out(params.received.clone());
+   tx_analysis.set_main_event(DecodedEvent::Bridge(params.clone()));
 
-   let (_, _) = send_transaction(
+   let (_, rich) = send_transaction(
       ctx.clone(),
       source_is_zeus,
       SendTxRequest::new(chain, from, interact_to)
@@ -1502,75 +1667,30 @@ async fn across_bridge(
          .analysis(tx_analysis),
       SendTxOptions {
          mev_protect,
+         priority: env.priority,
          ens_recipient: recipient_guard,
+         authority: env.authority,
+         promise: Some(TxPromise::Bridge {
+            input: Amount::new(
+               params.input_currency.clone(),
+               input_amount.clone(),
+            ),
+            output: params.output_currency.clone(),
+            expected_out: params.amount.clone(),
+            // The relay fee is part of the bargain, not a loss, and the review excludes it by name.
+            fee: (params.amount.wei() > params.received.wei()).then(|| {
+               NumericValue::format_wei(
+                  params.amount.wei().saturating_sub(params.received.wei()),
+                  params.input_currency.decimals(),
+               )
+            }),
+         }),
          ..Default::default()
       },
    )
    .await?;
 
-   // Update the sender's balance
-   let ctx_clone = ctx.clone();
-   crate::runtime::rt().spawn(async move {
-      let manager = ctx_clone.balance_manager();
-      match manager
-         .update_eth_balance(ctx_clone.clone(), chain.id(), vec![from], true)
-         .await
-      {
-         Ok(_) => {}
-         Err(e) => {
-            tracing::error!("Failed to update ETH balance: {}", e);
-         }
-      }
-
-      ctx_clone.update_public_data(chain.id(), from);
-   });
-
-   // The deposit is out and the wait that follows it is the long one, so the window says what
-   // it is waiting for. Nothing cancels the poll, and the sentence says so.
-   SHARED_GUI.write(|gui| {
-      gui.loading_window.open(format!(
-         "Deposit submitted. Waiting for the funds on the {} chain, up to {} minutes. This cannot be cancelled.",
-         dest_chain.name(),
-         FILL_WAIT_SECS / 60
-      ));
-      gui.request_repaint();
-   });
-
-   wait_for_fill(
-      ctx.clone(),
-      dest_chain,
-      recipient,
-      from_block,
-      deadline,
-   )
-   .await?;
-
-   // update the recipients balance if needed
-   let exists = ctx.wallet_exists(recipient);
-   crate::runtime::rt().spawn(async move {
-      let manager = ctx.balance_manager();
-
-      if exists {
-         match manager
-            .update_eth_balance(
-               ctx.clone(),
-               dest_chain.id(),
-               vec![recipient],
-               true,
-            )
-            .await
-         {
-            Ok(_) => {}
-            Err(e) => {
-               tracing::error!("Failed to update ETH balance: {}", e);
-            }
-         }
-
-         ctx.update_public_data(dest_chain.id(), recipient);
-      }
-   });
-
-   Ok(())
+   Ok(rich)
 }
 
 async fn wait_for_fill(
@@ -1733,6 +1853,37 @@ pub struct SuggestedFeesResponse {
    pub fill_deadline: String,
 }
 
+/// Across's own refusal, as its fee endpoint states it.
+///
+/// The endpoint answers a bridge it will not price with a 4xx and this body —
+/// `{"type":"AcrossApiError","code":"AMOUNT_TOO_LOW","message":"…"}` — instead of the fee shape. Reading
+/// the status is therefore part of parsing: without it the refusal is deserialised as a fee quote and
+/// the user is told a field is missing, which says nothing about the amount or the route.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcrossApiError {
+   pub code: String,
+   pub message: String,
+}
+
+/// The bridge's refusal, as a type a caller can tell from a transport failure.
+///
+/// A flow that only sees an `anyhow` cannot know whether the bridge declined the request or the request
+/// never arrived, and the two are graded differently: one is the caller's to fix, the other is not.
+#[derive(Debug, Clone)]
+pub struct BridgeRefused(pub AcrossApiError);
+
+impl std::fmt::Display for BridgeRefused {
+   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      write!(
+         f,
+         "Across refused this bridge: {} — {}",
+         self.0.code, self.0.message
+      )
+   }
+}
+
+impl std::error::Error for BridgeRefused {}
+
 pub async fn get_suggested_fees(
    input_token: Address,
    output_token: Address,
@@ -1754,7 +1905,14 @@ pub async fn get_suggested_fees(
       ("amount", amount.to_string()),
    ];
 
-   let raw_response = client.get(url).query(&params).send().await?.text().await?;
+   let raw = client.get(url).query(&params).send().await?.text().await?;
+
+   // The refusal is typed rather than formatted into the message: the code is what a caller can act on —
+   // too low an amount, a route the bridge has not enabled — and the message is its own sentence about it.
+   let raw_response = match serde_json::from_str::<AcrossApiError>(&raw) {
+      Ok(refusal) => return Err(BridgeRefused(refusal).into()),
+      Err(_) => raw,
+   };
 
    let response = serde_json::from_str::<SuggestedFeesResponse>(&raw_response)?;
 
@@ -1790,6 +1948,7 @@ mod tests {
 
       let err = across_bridge(
          ctx,
+         AgentEnv::user(),
          ChainId::from(10u64),
          ChainId::from(1u64),
          0, // deadline: unused — the screen refuses before any deposit is built

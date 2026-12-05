@@ -187,6 +187,13 @@ impl ZeusContext {
          .read(|ws| ws.balance_manager.get_token_balance(chain, owner, token))
    }
 
+   /// Whether the chain has answered for this token's balance; an unanswered one reads as zero.
+   pub fn has_token_balance(&self, chain: u64, owner: Address, token: Address) -> bool {
+      self
+         .wallet_state
+         .read(|ws| ws.balance_manager.has_token_balance(chain, owner, token))
+   }
+
    /// How many of this NFT the wallet holds, or `None` when the balance manager has never been asked.
    ///
    /// A row must read `None` as "no claim" and `Some(0)` as `NOT OWNED`, which is why this is not the

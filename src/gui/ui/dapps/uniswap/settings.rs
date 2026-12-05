@@ -42,7 +42,6 @@ pub struct UniswapSettingsUi {
    pub max_split_routes: usize,
    /// Deadline in minutes
    pub deadline: u64,
-   pub mev_protect: bool,
    pub slippage: String,
    slippage_f64: f64,
    /// Applies only to [SwapUi]
@@ -64,7 +63,6 @@ impl UniswapSettingsUi {
          max_hops: 2,
          max_split_routes: 3,
          deadline: 5,
-         mev_protect: true,
          slippage: DEFAULT_SLIPPAGE.to_string(),
          slippage_f64: DEFAULT_SLIPPAGE,
          simulate_mode: false,
@@ -255,9 +253,6 @@ impl UniswapSettingsUi {
                });
             }
          });
-
-         let text = RichText::new("MEV Protect").size(theme.typography.normal);
-         ui.add(Checkbox::new(&mut self.mev_protect, text));
 
          let text = RichText::new("Split Routing").size(theme.typography.normal);
          let checkbox = Checkbox::new(&mut self.split_routing_enabled, text);
