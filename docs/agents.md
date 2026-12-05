@@ -46,15 +46,20 @@ there and the words it showed you are the same** — that is what ties the windo
 the harness you just started. A yes is traded, once, for a token the listener keeps in memory.
 
 **Nothing is written to disk.** The bridge keeps that token in its own process and nowhere else, so a
-restart pairs again — one window per Zeus run, which is what buys the property that reading a disk buys
-a thief nothing. It used to keep the token under `$XDG_STATE_HOME/zeus/mcp/` (`%LOCALAPPDATA%\zeus\mcp`
+restart pairs again — one window per bridge process, which is what buys the property that reading a disk
+buys a thief nothing. It used to keep the token under `$XDG_STATE_HOME/zeus/mcp/` (`%LOCALAPPDATA%\zeus\mcp`
 on Windows), owner-only; a file like that is readable by any process running as you, and a credential
 that outlives the wallet it can spend is the wrong thing to leave lying around. A stale one from an
 older build is removed on the next pairing. Zeus forgets every session on restart, locking the vault
 ends them at once, and even without either a session is worth **twelve hours** and no more. The bridge
-re-pairs on its own when one is refused, so what that costs is a window only at the start of a run. The
-card itself is a rendezvous — a port and a run name — and carries no credential. The profile id in the
+presents the same secret again when a credential is refused, so that costs no window at all. The card
+itself is a rendezvous — a port and a run name — and carries no credential. The profile id in the
 command is not a secret.
+
+**The window comes on the first tool call, not at start.** The bridge asks for nothing until your
+harness sends something, so a harness that is mounted but never used never draws a window. The tool
+list, and the list of documents, are answered without a credential: they say what the profile's grant
+allows, and nothing in them can move money. Everything that acts still pairs first.
 
 | Harness | Transport | What to paste |
 |---|---|---|

@@ -19,12 +19,12 @@
 //! and an instruction to stop, and the person approves the same words on both sides.
 //!
 //! **Nothing is written down.** The approval this run collects lives in this process and nowhere else,
-//! so a bridge that restarts pairs again — which costs a window once per Zeus run, and buys the property
-//! that reading a disk buys a thief nothing. A token in a file is a token any process running as the
-//! owner can read, and a wallet granted to an agent is exactly the thing worth stealing; the file was a
-//! credential with a shorter life than the wallet, no protection, and one line of reading standing
-//! between it and every send the grant allows. A pairing window per start is the cheaper half of that
-//! trade, and it is the half a person can see.
+//! so a bridge that restarts pairs again — which costs one window per bridge process, on the first
+//! message that acts, and buys the property that reading a disk buys a thief nothing. A token in a file
+//! is a token any process running as the owner can read, and a wallet granted to an agent is exactly the
+//! thing worth stealing; the file was a credential with a shorter life than the wallet, no protection,
+//! and one line of reading standing between it and every send the grant allows. One window per process
+//! is the cheaper half of that trade, and it is the half a person can see.
 //!
 //! Nothing is printed to stdout except the MCP responses; diagnostics go to stderr.
 
@@ -638,7 +638,7 @@ impl Bridge {
 
    /// Remove a credential an older build wrote down.
    ///
-   /// Nothing is kept any more — a restart pairs again, which is a window once per Zeus run rather than
+   /// Nothing is kept any more — a restart pairs again, which is one window per bridge process rather than
    /// a token on a disk — but a file written by an earlier build is still a token, so it is taken away
    /// wherever one could have been written. Best effort: a file that cannot be removed is not a reason
    /// to refuse a call, and the token it holds is one Zeus has forgotten anyway.

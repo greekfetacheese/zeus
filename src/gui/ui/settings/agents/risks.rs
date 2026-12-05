@@ -10,7 +10,7 @@
 //! created rather than after something has gone wrong.
 
 use super::CONTROL;
-use egui::{Align, Id, Order, RichText, vec2};
+use egui::{Align, Id, Order, RichText, ScrollArea, vec2};
 use egui_elements::{Button, Label, Modal, Theme};
 
 /// The dialog's width: wide enough for a sentence to be read rather than scanned, and no wider.
@@ -21,47 +21,43 @@ const DIALOG_WIDTH: f32 = 560.0;
 /// Each is a claim the design stands behind, so it is the same on this page as it is in the guide: a
 /// broad grant, an action a profile runs without asking, a ceiling a user moved, and another process
 /// running as the same user.
+///
+/// What the bridge changed is when a person is asked, not what a credential is worth: a token still
+/// lives in memory alone and dies with the run, and discovery is now open, so a same-user process can
+/// read the catalogue without a window. Both lists say that rather than the older wording.
 const PROTECTED: &[(&str, &str)] = &[
    (
-      "Another program on the web",
-      "A page cannot reach the endpoint: no Origin is accepted, Host is checked, and the only credential \
-       it takes is one a pairing minted.",
-   ),
-   (
       "Another OS user",
-      "The listener is loopback-only and Zeus's data is owner-only, so another user on this machine \
-       cannot read the pairing or the credential it protects.",
+      "Zeus's data is read/write for the owner only. Another user cannot read or modify its files.",
    ),
    (
       "A stale credential",
-      "Nothing long-lived is stored. A token lives in the listener's memory and in the harness's own \
-       process, and it ends when Zeus restarts or the vault locks — so there is no file for a reader to \
-       lift and no credential to replay tomorrow.",
+      "Nothing is written to disk. A token lives in the listener's memory and in the harness's own \
+       process, and ends when Zeus restarts, the vault locks, or twelve hours pass, so there is no file to lift \
+       and nothing to replay tomorrow.",
    ),
 ];
 
 const NOT_PROTECTED: &[(&str, &str)] = &[
    (
       "A process running as you",
-      "With the vault unlocked, another program running as your user can ask for its own pairing — a \
-       window is drawn for it, so it is yours to refuse. What bounds an agent is the grant; the window \
-       is what makes each action yours.",
+      "With the vault unlocked, another program running as your user can read the tool list and ask for \
+       its own pairing. A window is drawn for the asking, so refusing it is your responsibility, what bounds an \
+       agent is the grant, and the window is what makes each action yours.",
    ),
    (
       "An agent inside a broad grant",
       "The grant is the bound. An agent granted a whole wallet, or every token, may move what it was \
-       granted: nothing here second-guesses a permission the user wrote.",
+       granted.",
    ),
    (
       "An action that never asked",
-      "A new agent asks before every action; a profile that has that turned off runs its writes on its \
-       own authority. Each one is announced and recorded in Activity, but no window stands between it \
-       and the wallet.",
+      "A new agent asks before every action. With that switch off, it can act autonomously which may lead to unexpected results.",
    ),
    (
       "A ceiling you moved",
       "Max price impact and max shortfall are what a swap may lose. Raised together they allow a trade \
-       that loses what the user no longer expects.",
+       that loses more than you expect.",
    ),
 ];
 
@@ -109,28 +105,15 @@ pub fn show_dialog(ui: &mut egui::Ui, theme: &Theme, open: &mut bool) {
       .show(ui.ctx(), |ui| {
          ui.set_width(DIALOG_WIDTH - theme.frame1.inner_margin.sum().x);
 
-         // The body scrolls under a ceiling rather than growing the dialog past the window: the two
-         // lists together are taller than a laptop display, and a dialog that overflows hides its own
-         // answer under the title bar.
-         egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+         ScrollArea::vertical().content_margin(15).max_height(420.0).show(ui, |ui| {
             section(ui, theme, "What is protected", PROTECTED);
             section(ui, theme, "What is not", NOT_PROTECTED);
-
-            let closing = "The grant is the whole of it: an agent may do exactly what you granted, \
-               and nothing you did not. Grant it nothing and it can see nothing.";
-
-            let text = Label::text(
-               RichText::new(closing).size(theme.typography.normal).color(theme.colors.warning),
-            )
-            .wrap();
-
-            ui.add(text);
          });
 
          ui.add_space(theme.spacing.md);
 
          let size = vec2(ui.available_width(), CONTROL + 4.0);
-         let button = Button::new(RichText::new("I understand").size(theme.typography.normal))
+         let button = Button::new(RichText::new("I understand").size(theme.typography.large))
             .min_size(size)
             .label_align(Align::Center);
 
@@ -146,7 +129,7 @@ pub fn show_dialog(ui: &mut egui::Ui, theme: &Theme, open: &mut bool) {
 
 /// One heading and its rows.
 fn section(ui: &mut egui::Ui, theme: &Theme, heading: &str, rows: &[(&str, &str)]) {
-   let text = RichText::new(heading).size(theme.typography.large);
+   let text = RichText::new(heading).size(theme.typography.very_large);
    ui.add(Label::text(text));
 
    ui.add_space(theme.spacing.xs);
@@ -155,10 +138,10 @@ fn section(ui: &mut egui::Ui, theme: &Theme, heading: &str, rows: &[(&str, &str)
       // The name is the claim and the sentence is what it means: drawn as two nodes so a reader hears
       // the claim before the paragraph rather than one long line that starts mid-sentence.
       ui.horizontal_wrapped(|ui| {
-         let title = RichText::new(*title).size(theme.typography.normal).strong();
+         let title = RichText::new(*title).size(theme.typography.large).underline();
          ui.add(Label::text(title));
 
-         let sentence = RichText::new(*sentence).size(theme.typography.small);
+         let sentence = RichText::new(*sentence).size(theme.typography.normal);
          ui.add(Label::text(sentence).wrap());
       });
 
