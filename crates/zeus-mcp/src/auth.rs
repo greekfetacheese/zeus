@@ -77,7 +77,7 @@ impl AuthError {
    pub const fn hint(self) -> &'static str {
       match self {
          Self::Missing | Self::Malformed | Self::Unknown => {
-            "Pair the harness with Zeus again: approve the code it shows in Settings → Agents → Connect."
+            "Pair the harness with Zeus again: approve the identity it shows in Settings → Agents → Connect."
          }
          Self::Disabled => "Turn the profile back on in Settings → Agents in Zeus.",
          Self::Expired => {

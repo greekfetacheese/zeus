@@ -487,10 +487,10 @@ async fn confirm_pairing(
    ops: &dyn AgentOps,
    profile: &str,
    client: &str,
-   code: &str,
+   identity: &str,
 ) -> PairDecision {
    for _ in 0..BUSY_RETRIES {
-      let decision = ops.confirm_pairing(profile, client, code).await;
+      let decision = ops.confirm_pairing(profile, client, identity).await;
 
       if decision != PairDecision::Busy {
          return decision;
@@ -557,11 +557,11 @@ async fn pair(body: Value, server: Arc<Server>) -> Result<Response, Rejection> {
       let task = server.clone();
       let commitment = request.commitment;
       let client = request.label;
-      let code = ask.code.clone();
+      let identity = ask.identity.clone();
       let profile_label = profile.label;
 
       tokio::spawn(async move {
-         let decision = confirm_pairing(ops.as_ref(), &profile_label, &client, &code).await;
+         let decision = confirm_pairing(ops.as_ref(), &profile_label, &client, &identity).await;
          let mut book = task.pairing.lock().unwrap_or_else(|error| error.into_inner());
          book.decide(
             &commitment,
@@ -573,7 +573,7 @@ async fn pair(body: Value, server: Arc<Server>) -> Result<Response, Rejection> {
 
    Ok(json_reply(
       StatusCode::OK,
-      &json!({"state": ask.state.as_str(), "code": ask.code}),
+      &json!({"state": ask.state.as_str(), "identity": ask.identity}),
    ))
 }
 

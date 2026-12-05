@@ -13,6 +13,7 @@ mod activity;
 mod connect;
 mod grants;
 mod profile_editor;
+mod risks;
 pub mod server;
 mod wallet_grants;
 
@@ -136,6 +137,8 @@ pub struct AgentsUi {
    notice: Option<String>,
    /// The Connect panel, which resolves the two paths its snippet names once per process.
    connect: Connect,
+   /// Whether the dialog that says what an agent can cost is up.
+   risks: bool,
 }
 
 impl AgentsUi {
@@ -178,6 +181,10 @@ impl AgentsUi {
       ui.add_space(10.0);
 
       self.status(ctx, handle, server, theme, ui);
+
+      // The risks sit next to the endpoint's light rather than at the foot of the page: they are what a
+      // user is owed before a profile exists, not after one has already been granted something.
+      self.risks_dialog(theme, ui);
 
       ui.add_space(theme.spacing.md);
 
@@ -282,6 +289,12 @@ impl AgentsUi {
                   ui.add(label);
                },
             );
+
+            // The risks are offered whether or not an agent exists: what one can cost is read before
+            // one is made, and a page whose warning appears only after a grant is a warning too late.
+            flex.item(Item::new(), |ui| {
+               risks::show_button(ui, theme, &mut self.risks);
+            });
 
             if ctx.agent_profiles.enabled_profiles().is_empty() {
                return;
@@ -410,6 +423,11 @@ impl AgentsUi {
       if ui.add(create).clicked() {
          self.create(ctx, handle);
       }
+   }
+
+   /// The dialog the Risks button opens, drawn by the window after its page.
+   fn risks_dialog(&mut self, theme: &Theme, ui: &mut Ui) {
+      risks::show_dialog(ui, theme, &mut self.risks);
    }
 
    /// The sentence that explains why a switch here has not taken effect yet.

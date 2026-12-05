@@ -1,10 +1,10 @@
 //! Pairing: one run asks to connect, a person approves it, and only that run can collect the token.
 //!
-//! The bridge never sends its secret. It sends `keccak256(secret)`, Zeus shows a short code derived
+//! The bridge never sends its secret. It sends `keccak256(secret)`, Zeus shows a short identity derived
 //! from that commitment, and the user answers the window. The secret is revealed once, to collect the
 //! token, and the collection is refused unless the hash of what was revealed is the commitment that
-//! was approved. So a process that copies the code cannot collect anything, and a process with its own
-//! secret shows a different code — which is the thing the person is actually asked to compare.
+//! was approved. So a process that copies the identity cannot collect anything, and a process with its
+//! own secret shows a different identity — which is the thing the person is actually asked to compare.
 //!
 //! Everything here is memory: a restart forgets every request and every approval, which is what makes
 //! the session card worth nothing to a reader of the disk.
@@ -12,10 +12,19 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use zeus_core::agent::AgentProfileId;
-use zeus_eth::alloy_primitives::hex;
 
-/// How many bytes of the commitment the readable code carries.
-const CODE_BYTES: usize = 8;
+mod words;
+
+/// How many words the identity carries, and so how much of the commitment it compares.
+///
+/// A BIP39 word is eleven bits, so six words carry sixty-six — the whole of the commitment's eight
+/// bytes (sixty-four) and two over. The identity replaced a hex code that was also sixty-four bits in
+/// four groups; words are longer to type and far shorter to read, and a reader hears them back
+/// exactly as they were said.
+const IDENTITY_WORDS: usize = 6;
+
+/// The bits one word carries.
+const BITS_PER_WORD: u32 = 11;
 
 /// How long a request may sit unanswered before the next ask starts it again.
 pub const PENDING_LIFETIME: Duration = Duration::from_secs(120);
@@ -52,17 +61,30 @@ impl State {
    }
 }
 
-/// The code a person compares between the harness and Zeus: eight bytes of the commitment, in fours.
-pub fn code(commitment: &[u8; 32]) -> String {
-   let raw = hex::encode(&commitment[..CODE_BYTES]).to_uppercase();
-   let mut out = String::with_capacity(raw.len() + raw.len() / 4);
+/// The identity a person compares between the harness and Zeus: six BIP39 words, from the top of the
+/// commitment.
+///
+/// The first sixty-six bits of the commitment, eleven at a time, each naming one word of the standard's
+/// own list. The check is the one the hex code made, and it covers more of the commitment rather than
+/// less: a commitment chosen to collide on these words has to match all sixty-six bits.
+pub fn identity(commitment: &[u8; 32]) -> String {
+   let mut out = String::new();
 
-   for (index, digit) in raw.chars().enumerate() {
-      if index > 0 && index % 4 == 0 {
+   for word in 0..IDENTITY_WORDS {
+      let start = word as u32 * BITS_PER_WORD;
+      let mut index = 0u16;
+
+      for bit in start..start + BITS_PER_WORD {
+         let set = (commitment[bit as usize / 8] >> (7 - bit % 8)) & 1;
+
+         index = (index << 1) | u16::from(set);
+      }
+
+      if word > 0 {
          out.push('-');
       }
 
-      out.push(digit);
+      out.push_str(words::at(index));
    }
 
    out
@@ -71,7 +93,7 @@ pub fn code(commitment: &[u8; 32]) -> String {
 /// What one ask found or started.
 pub struct Ask {
    pub state: State,
-   pub code: String,
+   pub identity: String,
    /// Whether this call opened the request, so the caller raises a window rather than repeating one
    /// somebody is already looking at.
    pub fresh: bool,
@@ -98,7 +120,7 @@ impl Book {
 
    /// Note that a run wants to connect, starting a request when there is not one still standing.
    pub fn ask(&mut self, commitment: [u8; 32], profile: AgentProfileId, now: Instant) -> Ask {
-      let code = code(&commitment);
+      let identity = identity(&commitment);
 
       if let Some(entry) = self.entries.get_mut(&commitment) {
          let standing = match entry.state {
@@ -119,7 +141,7 @@ impl Book {
          if let Some(state) = standing {
             return Ask {
                state,
-               code,
+               identity,
                fresh: false,
             };
          }
@@ -131,7 +153,7 @@ impl Book {
 
          return Ask {
             state: State::Pending,
-            code,
+            identity,
             fresh: true,
          };
       }
@@ -150,7 +172,7 @@ impl Book {
 
       Ask {
          state: State::Pending,
-         code,
+         identity,
          fresh: true,
       }
    }
@@ -237,12 +259,67 @@ mod tests {
       [byte; 32]
    }
 
+   /// The same bytes always name the same words, and the two ends of the list are the two ends of
+   /// a commitment that is all zeroes or all ones.
    #[test]
-   fn the_code_is_four_groups_of_four_uppercase_digits() {
-      let code = code(&commitment(0xab));
+   fn the_identity_is_six_words_taken_from_the_top_of_the_commitment() {
+      assert_eq!(
+         identity(&commitment(0xab)),
+         "produce-front-turtle-firm-rival-still"
+      );
+      assert_eq!(
+         identity(&commitment(0x00)),
+         "abandon-abandon-abandon-abandon-abandon-abandon"
+      );
+      assert_eq!(
+         identity(&commitment(0xff)),
+         "zoo-zoo-zoo-zoo-zoo-zoo"
+      );
+   }
 
-      assert_eq!(code, "ABAB-ABAB-ABAB-ABAB");
-      assert_eq!(code.len(), 19);
+   /// Two commitments that differ only in the bits past the sixty-six the identity carries are one
+   /// identity, which is the bound the words have and the hex code did not go past either. A commitment
+   /// that differs in the top byte is always a different one.
+   #[test]
+   fn the_identity_covers_the_first_sixty_six_bits_and_no_more() {
+      let mut near = commitment(0x00);
+      // Bit sixty-six onward: the low six bits of byte eight. The two above them are bit sixty-four and
+      // bit sixty-five, which the last word does carry.
+      near[8] = 0x3f;
+
+      assert_eq!(identity(&near), identity(&commitment(0x00)));
+
+      // The topmost bit is in the first word, so flipping it moves the identity.
+      let mut flipped = commitment(0x00);
+      flipped[0] = 0x80;
+
+      assert_ne!(identity(&flipped), identity(&commitment(0x00)));
+   }
+
+   /// The list is BIP39's own, and its whole value is the property that no two words share their first
+   /// four letters: a copy that lost a line would hand two different commitments one word.
+   #[test]
+   fn the_word_list_is_the_one_bip39_publishes() {
+      let words = words::WORDS;
+
+      assert_eq!(words.len(), 2048);
+      assert_eq!(words[0], "abandon");
+      assert_eq!(words[2047], "zoo");
+      assert!(
+         words.windows(2).all(|pair| pair[0] < pair[1]),
+         "the list is sorted, and holds no repeats"
+      );
+
+      // A BIP39 word is three to eight letters, so the stem is its first four where it has four and
+      // the whole word where it does not.
+      let stems: std::collections::HashSet<&str> =
+         words.iter().map(|word| &word[..word.len().min(4)]).collect();
+
+      assert_eq!(
+         stems.len(),
+         2048,
+         "no two words share their first four letters"
+      );
    }
 
    #[test]

@@ -37,11 +37,16 @@ At launch the bridge reads the session card `data/mcp.json`, which holds the lis
 and the random nonce of the run that wrote it. It asks `GET /health` for that nonce before it sends
 anything, so a card left behind by a crashed Zeus cannot make it hand a secret to whatever now holds the
 port. It then **pairs**: the bridge mints a secret it never sends, sends `keccak256(secret)`, and Zeus
-shows you a code derived from that commitment. **Approve the window only if the harness shows the same
-code.** A yes is traded, once, for a token the listener keeps in memory; the bridge keeps its copy in
-the harness's own state directory (`$XDG_STATE_HOME/zeus/mcp/`, or `%LOCALAPPDATA%\zeus\mcp` on
-Windows — owner-only) beside the run that minted it. Zeus forgets every one of them on restart, and
-locking the vault ends them at once, so the next call asks for a new approval. The card itself is a
+shows you an **identity** derived from that commitment — six words, e.g.
+`canyon-rotate-violet-garnet-pigeon-ladder`. A six-word BIP39 identity carries sixty-six bits, so it
+covers the whole commitment and it is easier to read back than a hex code. The harness is told, in the
+server's own instructions, to show you that identity and stop; when a call answers "STOP and show the
+user this identity", the agent puts the words in front of you. **Approve the window only if the words
+there and the words it showed you are the same** — that is what ties the window you are looking at to
+the harness you just started. A yes is traded, once, for a token the listener keeps in memory; the
+bridge keeps its copy in the harness's own state directory (`$XDG_STATE_HOME/zeus/mcp/`, or
+`%LOCALAPPDATA%\zeus\mcp` on Windows — owner-only) beside the run that minted it. Zeus forgets every
+one of them on restart, and locking the vault ends them at once, so the next call asks for a new approval. The card itself is a
 rendezvous — a port and a run name — and carries no credential. The profile id in the command is not a
 secret.
 

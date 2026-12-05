@@ -9,6 +9,10 @@
 //! two paths it names are properties of the process — where the binary is, and where the session card
 //! is — so they are resolved once, on a worker, and the snippet is rebuilt only when the agent whose id
 //! it carries changes. Drawing the panel costs neither a syscall nor a JSON serialisation.
+//!
+//! The first call pairs, and the server's own instructions are what carry the rest: the bridge shows the
+//! run's identity and stops, so a user looking at Zeus's window has the words to compare in front of
+//! them. Nothing in the snippet is specific to that — it names a command, a profile and a card.
 
 use super::CONTROL;
 use crate::gui::ui::common::section_heading;
@@ -71,6 +75,13 @@ impl Connect {
          RichText::new(intro).size(theme.typography.normal),
       ));
 
+      // The first call stops here, and the agent is told to show the identity it stops on: saying so
+      // on the panel is what keeps the window from arriving as a question with no context.
+      let pairing = "Its first call asks you to approve the connection in Zeus. The agent shows you \
+         the six-word identity to compare with the window.";
+
+      ui.add(Label::text(RichText::new(pairing).size(theme.typography.small)).wrap());
+
       ui.add_space(theme.spacing.md);
 
       let mut outcome = Outcome::default();
@@ -90,7 +101,7 @@ impl Connect {
 
       if copy_button(ui, theme, "Copy JSON snippet") {
          ui.ctx().copy_text(snippet);
-         outcome.notice = Some("Bridge snippet copied; no token or port in it.".to_owned());
+         outcome.notice = Some("Snippet copied".to_owned());
       }
 
       outcome

@@ -35,9 +35,23 @@ pub const LIST_TTL_MS: u64 = 300_000;
 pub const GRANT_LOCATION: &str = "Settings → Agents";
 
 /// What a harness is told the first time it asks what this server is.
+///
+/// The pairing paragraph is the one that changes what a person sees: the first call of a run stops at a
+/// confirmation window in Zeus, and the agent is told to put the run's identity in front of the user and
+/// stop, because a window asking someone to compare words is useless if the words were never said. The
+/// list is not a preference — a model that writes a whole answer before mentioning them has left the
+/// user confirming an identity they have not seen.
 pub const INSTRUCTIONS: &str = "Zeus is a self-custodial Ethereum wallet. Every tool acts under the \
    app owner's grant: a capability that was not granted is refused, and the refusal says where to turn \
-   it on. Amounts are exact strings with their decimals, never floating-point numbers.";
+   it on. Amounts are exact strings with their decimals, never floating-point numbers.
+
+Pairing comes first. The first call of a run opens a confirmation window in Zeus that asks the user to \
+   approve the connection, and that call does not complete until they answer. When a call answers with \
+   'STOP and show the user this identity', do exactly that: say the identity in your answer, formatted \
+   as it was given ('word-word-word-word-word-word'), tell the user it is the identity Zeus is showing \
+   and that approving it is what lets you act on the wallet, and then stop — no tool calls and no \
+   further answer until they have answered. Zeus raises its window in front of them when it opens, so \
+   the words matching on both sides is the whole check.";
 
 /// The `_meta` keys the modern era defines, spelled once so a typo cannot split them.
 pub mod meta {

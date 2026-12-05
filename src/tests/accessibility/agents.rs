@@ -203,6 +203,75 @@ fn a_pending_change_says_the_window_has_to_close() {
    );
 }
 
+/// What an agent can cost is one press away, at the top of the page, before anything is created.
+///
+/// The dialog is not a warning to click past: it names what is protected and what is not, and the
+/// answer that closes it is the only thing in it that is not a sentence.
+#[test]
+fn the_risks_of_an_agent_are_one_press_away_and_said_in_full() {
+   let (ctx, mut gui, zeus) = settings_window();
+
+   zeus.write(|zeus| {
+      gui.settings.open_page(
+         SettingsPage::Agents,
+         zeus,
+         &mut gui.appearance_settings,
+      );
+   });
+
+   // Nothing exists yet, and the risks are still offered: what an agent can cost is read before one is
+   // made, not after one has been granted something.
+   let nodes = render_settings(&ctx, &mut gui, &zeus, Vec::new());
+   let risks = button_named(&nodes, "Risks");
+
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, risks)],
+   );
+
+   let dialogs = nodes.iter().filter(|(_, node)| node.role() == Role::Dialog).count();
+
+   assert_eq!(
+      dialogs,
+      1,
+      "the risks are one dialog: {:?}",
+      role_counts(&nodes)
+   );
+
+   let words = spoken(&nodes);
+
+   for claim in [
+      "What is protected",
+      "What is not",
+      // One from each list, so a dialog that lost half of itself fails here.
+      "A page cannot reach the endpoint",
+      "A process running as you",
+      "The grant is the whole of it",
+   ] {
+      assert!(
+         words.iter().any(|text| text.contains(claim)),
+         "the dialog says {claim:?}: {words:?}"
+      );
+   }
+
+   let close = button_named(&nodes, "I understand");
+
+   let nodes = render_settings(
+      &ctx,
+      &mut gui,
+      &zeus,
+      vec![accesskit_action(Action::Click, close)],
+   );
+
+   assert_eq!(
+      nodes.iter().filter(|(_, node)| node.role() == Role::Dialog).count(),
+      0,
+      "the answer closes it"
+   );
+}
+
 /// A credential is created by one press, and the Connect panel shows the stable bridge command a
 /// harness is pointed at.
 #[test]

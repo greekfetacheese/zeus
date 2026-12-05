@@ -9,9 +9,14 @@
 //! The bridge reads the session card `data/mcp.json` for the listener's port and run nonce, proves the
 //! listener is that run over `/health`, and then pairs. Pairing is the only place a credential comes
 //! from: the bridge mints a secret it never sends, sends `keccak256(secret)`, and Zeus shows a person
-//! a short code derived from that commitment. When the person approves, the secret is traded for a
+//! a short identity derived from that commitment. When the person approves, the secret is traded for a
 //! token that lives in this process only, and every later call carries it as the bearer. A card left
 //! behind by a crashed run is worth nothing: it names a port and a run, never a credential.
+//!
+//! The person is asked to compare that identity, so the run has to put it in front of them itself: a
+//! window that appears while the agent's answer is still being written leaves the reader with words to
+//! check and nothing to check them against. So a call that finds the window open answers with the words
+//! and an instruction to stop, and the person approves the same words on both sides.
 //!
 //! Nothing is printed to stdout except the MCP responses; diagnostics go to stderr.
 
@@ -43,7 +48,7 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 /// Deliberately short. A harness times its own calls out — often in tens of seconds — and a call that
 /// blocks past that is a broken server to the client, not a pending approval. The window is already
 /// open by then (`warm_up` asks at spawn), so the common case is answered at once; the slow case ends
-/// in a sentence that names the code and tells the agent to call again.
+/// in the answer that shows the identity and tells the agent to stop and call again.
 const APPROVAL_WAIT: Duration = Duration::from_secs(20);
 
 /// How often the bridge asks whether the window was answered.
@@ -203,8 +208,9 @@ struct Bridge {
    secret: String,
    /// `keccak256(secret)`, hex — the identity a person approves.
    commitment: String,
-   /// The code Zeus rendered for this commitment, so an error can name it.
-   code: String,
+   /// The identity Zeus rendered for this commitment, so the answer, and any error after it, can show
+   /// the person the words the window is asking them to compare.
+   identity: String,
    /// The credential this run collected.
    token: Option<String>,
    /// The listener run the token belongs to, so a file written for a Zeus that has since restarted is
@@ -235,7 +241,7 @@ impl Bridge {
          port: 0,
          secret,
          commitment,
-         code: String::new(),
+         identity: String::new(),
          token: None,
          run: String::new(),
          state: state_dir(),
@@ -374,10 +380,16 @@ impl Bridge {
                self.keep_paired();
                return Ok(());
             }
-            "denied" => {
+            // The window is up and nobody has answered it. This is an answer rather than an error:
+            // the words are in it, and the instruction to stop is what makes the agent show them
+            // instead of writing on into a tool call whose approval the person has not seen yet.
+            "pending" => {
                return Err(format!(
-                  "the connection was refused in Zeus; approve code {} there, then call this tool again",
-                  self.code
+                  "STOP and show the user this identity: {}. Zeus has a confirmation window open, \
+                   asking them to approve it. Ask them to check the words match what Zeus shows, \
+                   then confirm or reject it there. This call ended so the harness would not hang; \
+                   call this tool again once they have answered.",
+                  self.identity
                ));
             }
             _ => {}
@@ -385,9 +397,9 @@ impl Bridge {
 
          if Instant::now() >= deadline {
             return Err(format!(
-               "Zeus is waiting for you to approve code {}; approve it there, then call this tool \
-                again — this call ended so the harness would not hang",
-               self.code
+               "STOP and show the user this identity: {}. Zeus is waiting for them to approve it — \
+                this call ended so the harness would not hang",
+               self.identity
             ));
          }
 
@@ -395,7 +407,7 @@ impl Bridge {
       }
    }
 
-   /// Ask Zeus where this commitment stands, storing the code it renders.
+   /// Ask Zeus where this commitment stands, storing the identity it renders.
    fn ask(&mut self) -> Result<String, String> {
       let url = format!("http://127.0.0.1:{}/pair", self.port);
       let body = json!({
@@ -408,8 +420,8 @@ impl Bridge {
       let answer: Value = serde_json::from_slice(&bytes)
          .map_err(|error| format!("the pairing answer was not JSON: {error}"))?;
 
-      if let Some(code) = answer.get("code").and_then(Value::as_str) {
-         self.code = code.to_owned();
+      if let Some(identity) = answer.get("identity").and_then(Value::as_str) {
+         self.identity = identity.to_owned();
       }
 
       if !status.is_success() {
@@ -481,7 +493,7 @@ impl Bridge {
          self.commitment = commitment;
       }
 
-      self.code.clear();
+      self.identity.clear();
    }
 
    /// The one file this profile's approval is remembered in.
@@ -916,7 +928,8 @@ mod tests {
             } else if path.starts_with(b"/pair/claim") {
                r#"{"token":"zk_paired","profile":"p"}"#.to_owned()
             } else if path.starts_with(b"/pair") {
-               r#"{"state":"approved","code":"AAAA-BBBB-CCCC-DDDD"}"#.to_owned()
+               r#"{"state":"approved","identity":"canyon-rotate-violet-garnet-pigeon-ladder"}"#
+                  .to_owned()
             } else {
                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_owned()
             };
@@ -1046,7 +1059,7 @@ mod tests {
 
    /// A window nobody answers must end the call, not hold it open until the harness gives up.
    #[test]
-   fn an_unanswered_window_ends_the_call_with_the_code_instead_of_hanging() {
+   fn an_unanswered_window_ends_the_call_with_the_identity_instead_of_hanging() {
       let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
       listener.set_nonblocking(true).expect("a non-blocking listener");
       let port = listener.local_addr().expect("an address").port();
@@ -1062,7 +1075,8 @@ mod tests {
 
             let _ = read_request(&mut stream);
             // A window that stays up: approval is the person's to give, never the bridge's to assume.
-            let answer = r#"{"state":"pending","code":"AAAA-BBBB-CCCC-DDDD"}"#;
+            let answer =
+               r#"{"state":"pending","identity":"canyon-rotate-violet-garnet-pigeon-ladder"}"#;
             let head = format!(
                "HTTP/1.1 200 OK
 Content-Type: application/json
@@ -1091,7 +1105,16 @@ Connection: close
          "the call returned in {:?}, not after the harness's own timeout",
          started.elapsed()
       );
-      assert!(error.contains("AAAA-BBBB-CCCC-DDDD"), "{error}");
+      // The answer is the words and an instruction to stop, so the agent shows the person what the
+      // window is asking them to compare before it writes anything else.
+      assert!(
+         error.contains("canyon-rotate-violet-garnet-pigeon-ladder"),
+         "{error}"
+      );
+      assert!(
+         error.starts_with("STOP and show the user this identity"),
+         "{error}"
+      );
       assert!(error.contains("call this tool again"), "{error}");
       assert!(bridge.token.is_none(), "nothing was collected");
 

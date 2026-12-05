@@ -216,7 +216,7 @@ impl AgentOps for PairingOps {
       &self,
       _profile: &str,
       _client: &str,
-      _code: &str,
+      _identity: &str,
    ) -> OpsFuture<'_, PairDecision> {
       Box::pin(async { PairDecision::Approved })
    }
@@ -2930,7 +2930,7 @@ impl AgentOps for FakeOps {
       &self,
       _profile: &str,
       _client: &str,
-      _code: &str,
+      _identity: &str,
    ) -> OpsFuture<'_, PairDecision> {
       // The binary's stand-in always approves: the window it would draw is the app's, so a double that
       // answered "no" would make the approval path untestable rather than convenient.
@@ -5150,9 +5150,24 @@ async fn a_pairing_request_no_window_answers_is_refused_before_a_claim() {
       asked.body.get("state").and_then(Value::as_str),
       Some("pending")
    );
+   // Six words of the BIP39 list, joined by hyphens: the words a person reads back to themselves
+   // rather than a code they have to spell.
+   let identity = asked
+      .body
+      .get("identity")
+      .and_then(Value::as_str)
+      .expect("the identity the window shows");
+
    assert_eq!(
-      asked.body.get("code").and_then(Value::as_str).map(str::len),
-      Some(19)
+      identity.split('-').count(),
+      6,
+      "the identity is six words: {identity}"
+   );
+   assert!(
+      identity
+         .split('-')
+         .all(|word| word.chars().all(|letter| letter.is_ascii_lowercase())),
+      "every word is a lower-case BIP39 word: {identity}"
    );
 
    // NoOps has no window, so the answer is "no": the claim that follows is refused.
@@ -5238,9 +5253,13 @@ async fn an_approved_pairing_trades_its_secret_for_a_working_token_once() {
       Some("pending")
    );
    assert_eq!(
-      asked.body.get("code").and_then(Value::as_str).map(str::len),
-      Some(19),
-      "the person compares a four-group code"
+      asked
+         .body
+         .get("identity")
+         .and_then(Value::as_str)
+         .map(|identity| identity.split('-').count()),
+      Some(6),
+      "the person compares six words"
    );
 
    // The window is answered off the request, so this is the poll the bridge performs while it waits.

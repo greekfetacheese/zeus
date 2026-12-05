@@ -40,11 +40,12 @@ impl AgentOps for ZeusOps {
       &self,
       profile: &str,
       client: &str,
-      code: &str,
+      identity: &str,
    ) -> OpsFuture<'_, PairDecision> {
       let title = format!("Allow {client} to connect as {profile}?");
       let detail = format!(
-         "Code {code} — approve only if the harness you just started shows this same code."
+         "The identity is {identity} — approve only if the harness you just started shows these \
+          same words."
       );
 
       Box::pin(async move {

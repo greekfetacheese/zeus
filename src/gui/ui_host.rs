@@ -111,7 +111,11 @@ impl UiHost for GuiHost {
          if let Some(msg2) = req.msg2 {
             gui.confirm_window.set_msg2(msg2);
          }
-         gui.request_repaint();
+
+         // Raised from a worker, so the window can be behind the harness the person is typing in — and
+         // hidden in the tray besides. The other two authorising prompts raise the window for the same
+         // reason; this one used to be the only one that could appear without it.
+         gui.bring_to_front();
          PromptOpen::Opened
       })
    }

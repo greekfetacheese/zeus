@@ -112,7 +112,7 @@ pub trait AgentOps: TxFlows {
    /// The running Zeus build.
    fn app_info(&self) -> AppInfo;
 
-   /// Ask the person whether a run may connect as this profile, naming the code that only the run
+   /// Ask the person whether a run may connect as this profile, naming the identity that only the run
    /// which asked can claim.
    ///
    /// The answer is the person's alone: a build with no window refuses rather than assuming a yes. A
@@ -122,9 +122,9 @@ pub trait AgentOps: TxFlows {
       &self,
       profile: &str,
       client: &str,
-      code: &str,
+      identity: &str,
    ) -> OpsFuture<'_, PairDecision> {
-      let _ = (profile, client, code);
+      let _ = (profile, client, identity);
 
       Box::pin(async { PairDecision::NoWindow })
    }
