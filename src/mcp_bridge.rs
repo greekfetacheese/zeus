@@ -52,11 +52,14 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long one call waits for a person to answer the pairing window before it answers "not yet".
 ///
-/// Deliberately short. A harness times its own calls out — often in tens of seconds — and a call that
-/// blocks past that is a broken server to the client, not a pending approval. The window is already
-/// open by then (`warm_up` asks at spawn), so the common case is answered at once; the slow case ends
-/// in the answer that shows the identity and tells the agent to stop and call again.
-const APPROVAL_WAIT: Duration = Duration::from_secs(20);
+/// There is no wait to speak of. The first `/pair` of a run opens the window and hands back the words in
+/// the same answer, so there is nothing to wait *for*: blocking here buys nothing and costs the seconds
+/// between the agent's call and the sentence that shows them. It used to sleep twenty of them, which read
+/// as the model taking its time to understand an instruction it had not yet been given.
+///
+/// A window that is already open when a call arrives is still worth a short look — a person answering
+/// between two calls should not see the agent stop for nothing — but only a short one.
+const APPROVAL_WAIT: Duration = Duration::from_millis(750);
 
 /// How often the bridge asks whether the window was answered.
 const PAIR_POLL: Duration = Duration::from_millis(250);
@@ -702,13 +705,17 @@ fn post(
    body: &Value,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
    let url = format!("http://127.0.0.1:{port}/mcp");
-   let mut request = client
-      .post(url)
-      .header(reqwest::header::CONTENT_TYPE, "application/json")
-      .header(
+   let mut request = client.post(url).header(reqwest::header::CONTENT_TYPE, "application/json");
+
+   // A credential, or no header at all. An empty `Bearer ` is not "no credential": it is a malformed one,
+   // and the listener refuses it — which is how the handshake kept failing even after the route learned to
+   // answer without a token.
+   if !token.is_empty() {
+      request = request.header(
          reqwest::header::AUTHORIZATION,
          format!("Bearer {token}"),
       );
+   }
 
    if let Some((version, method, name)) = modern_headers(body) {
       request = set_era_header(request, "MCP-Protocol-Version", &version);
@@ -1401,9 +1408,11 @@ Connection: close
 
             let lower = request.to_lowercase();
 
+            // Not merely credential-free: an empty `Bearer ` is a malformed credential, and the listener
+            // refuses it. The header has to be absent for the handshake to be answered at all.
             assert!(
-               !lower.contains("bearer zk_"),
-               "the handshake carries no credential: {request}"
+               !lower.contains("authorization:"),
+               "the handshake carries no Authorization header at all: {request}"
             );
          }
       }
