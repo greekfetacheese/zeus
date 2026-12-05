@@ -536,7 +536,8 @@ async fn pair(body: Value, server: Arc<Server>) -> Result<Response, Rejection> {
          &format!(
             "Zeus has no agent profile {}. Creating one in {} makes an id of its own — copy the id \
              from the Connect panel, not the one in an older config.",
-            request.profile, crate::protocol::GRANT_LOCATION
+            request.profile,
+            crate::protocol::GRANT_LOCATION
          ),
       ));
    };
@@ -616,18 +617,20 @@ async fn claim(body: Value, server: Arc<Server>) -> Result<Response, Rejection> 
       ));
    }
 
-   let profile = {
+   let taken = {
       let mut book = server.pairing.lock().unwrap_or_else(|error| error.into_inner());
       book.take(&commitment, Instant::now())
    };
 
-   let Some(profile) = profile else {
+   let Some(taken) = taken else {
       return Ok(pair_refusal(
          StatusCode::CONFLICT,
          "PAIRING_NOT_APPROVED",
          "this commitment has not been approved, or has already been collected",
       ));
    };
+
+   let profile = taken.profile;
 
    let Some(record) = server.ctx.agent_profiles().profile(&profile) else {
       return Ok(pair_refusal(
@@ -666,6 +669,11 @@ async fn claim(body: Value, server: Arc<Server>) -> Result<Response, Rejection> 
       &json!({
          "token": token.as_str(),
          "profile": profile.to_string(),
+         // Whether this credential came from a window a person answered just now, or from the approval
+         // this run already holds for the same identity. A harness that keeps nothing pairs again after
+         // every Zeus restart, and nothing in that path draws a window: an agent told only "approved"
+         // cannot tell whether to point the user at a confirmation they can see.
+         "answered": taken.answered,
       }),
    ))
 }

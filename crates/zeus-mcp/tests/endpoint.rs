@@ -610,6 +610,20 @@ async fn the_legacy_handshake_then_a_tool_call_reads_the_wallets() {
    // A handshake-era client is not sent the fields its revision never had.
    assert!(initialize.body.pointer("/result/resultType").is_none());
 
+   // The one thing a client cannot infer is how this server expects to be paired, and it is read from
+   // the answer to the handshake the client actually opened with. A client that found nothing here was
+   // never told to show the person the identity, and approved a window nobody could compare.
+   let instructions = initialize
+      .body
+      .pointer("/result/instructions")
+      .and_then(Value::as_str)
+      .expect("the handshake carries the server's instructions");
+
+   assert!(
+      instructions.contains("STOP and show the user this identity"),
+      "the pairing paragraph is in the handshake: {instructions}"
+   );
+
    let list = request(
       fixture.port,
       "POST",
@@ -5248,6 +5262,12 @@ async fn a_commitment_that_was_already_approved_pairs_again_without_a_second_win
    .await;
    assert_eq!(first.status, 200, "{}", first.body);
    assert_eq!(
+      first.body.get("answered").and_then(Value::as_bool),
+      Some(true),
+      "this credential came from a window a person answered: {}",
+      first.body
+   );
+   assert_eq!(
       ops.pairing_windows() - drawn,
       1,
       "one window before the re-pair"
@@ -5277,6 +5297,15 @@ async fn a_commitment_that_was_already_approved_pairs_again_without_a_second_win
    assert_eq!(
       second.status, 200,
       "the claim collects a fresh credential: {}",
+      second.body
+   );
+
+   // Nobody was asked the second time, and the answer has to say so: the bridge tells the agent which
+   // identity this run connected under, and only the first one had words on somebody's screen.
+   assert_eq!(
+      second.body.get("answered").and_then(Value::as_bool),
+      Some(false),
+      "the re-pair collected an approval a person had already given: {}",
       second.body
    );
 

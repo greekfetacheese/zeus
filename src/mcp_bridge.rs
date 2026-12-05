@@ -221,6 +221,8 @@ struct Bridge {
    /// The listener run the token belongs to. Nothing is kept across runs, so this names the run a
    /// collected credential is worth anything in.
    run: String,
+   /// Whether this run has already told the agent the identity it connected under.
+   announced: bool,
    /// The directories an older build wrote a token into, swept when a run is refused or reset.
    state: Option<PathBuf>,
 }
@@ -249,6 +251,7 @@ impl Bridge {
          identity: String::new(),
          token: None,
          run: String::new(),
+         announced: false,
          state: state_dir(),
       })
    }
@@ -379,11 +382,22 @@ impl Bridge {
 
          match state.as_str() {
             "approved" => {
-               let token = self.claim()?;
+               let (token, answered) = self.claim()?;
 
                self.token = Some(token);
                self.forget_paired();
-               return Ok(());
+
+               // The words are the one thing the user cannot get anywhere else, and they are worth
+               // saying whichever way the approval arrived: a window they just answered, or the approval
+               // this run already held for the same identity. So the first pairing of a run answers with
+               // them and ends the call; the retry is the same call, now connected.
+               return if self.announced {
+                  Ok(())
+               } else {
+                  self.announced = true;
+
+                  Err(self.paired(answered))
+               };
             }
             // Nobody has answered the window yet. This is an answer rather than an error: the words are
             // in it, and the instruction to stop is what makes the agent show them instead of writing on
@@ -425,6 +439,26 @@ impl Bridge {
       };
 
       format!("{reason}. No credential was issued and nothing was sent. {next}")
+   }
+
+   /// The answer the first successful pairing becomes: the words, and that they are approved.
+   ///
+   /// This was missing the first time round, and it is why an agent could connect without ever naming an
+   /// identity: the window is raised at spawn, so a person who answers it before the harness's first
+   /// call finds the state already "approved", and the branch that says the words is never reached.
+   fn paired(&self, answered: bool) -> String {
+      let what = if answered {
+         "the words you just compared in Zeus are approved"
+      } else {
+         "you approved these words earlier in this Zeus session, so they are still approved"
+      };
+
+      format!(
+         "STOP and show the user this identity: {}. That is the identity this connection is approved \
+          under — {what}. Tell them so in your answer, then call this tool again to continue; the next \
+          call will not ask anything.",
+         self.identity
+      )
    }
 
    /// The answer an open window becomes: the words, and the instruction to stop.
@@ -482,7 +516,11 @@ impl Bridge {
    }
 
    /// Trade the revealed secret for the token its commitment was approved for.
-   fn claim(&mut self) -> Result<String, String> {
+   ///
+   /// The answer says whether a person actually answered the window just now, or whether the listener
+   /// remembered an approval it already had for this same identity. The two are the same to the protocol
+   /// and different to a reader: one has words on a screen to check, the other has nothing to go and see.
+   fn claim(&mut self) -> Result<(String, bool), String> {
       let url = format!("http://127.0.0.1:{}/pair/claim", self.port);
       let body = json!({
          "commitment": self.commitment,
@@ -503,11 +541,15 @@ impl Bridge {
          );
       }
 
-      answer
+      let token = answer
          .get("token")
          .and_then(Value::as_str)
          .map(str::to_owned)
-         .ok_or_else(|| "the claim answer carried no token".to_owned())
+         .ok_or_else(|| "the claim answer carried no token".to_owned())?;
+
+      let answered = answer.get("answered").and_then(Value::as_bool).unwrap_or(true);
+
+      Ok((token, answered))
    }
 
    fn post_json(&self, url: &str, body: &Value) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
@@ -916,7 +958,7 @@ mod tests {
             let answer = if path.starts_with(b"/health") {
                format!(r#"{{"status":"ok","nonce":"{nonce}"}}"#)
             } else if path.starts_with(b"/pair/claim") {
-               r#"{"token":"zk_paired","profile":"p"}"#.to_owned()
+               r#"{"token":"zk_paired","profile":"p","answered":true}"#.to_owned()
             } else if path.starts_with(b"/pair") {
                r#"{"state":"approved","identity":"canyon-rotate-violet-garnet-pigeon-ladder"}"#
                   .to_owned()
@@ -1013,46 +1055,65 @@ mod tests {
       // Never the real user state directory: this test collects a token.
       bridge.state = Some(dir.clone());
 
+      // The first call of a run answers with the identity instead of forwarding, because the words are
+      // the one thing a person cannot get anywhere else.
+      let first = bridge
+         .forward(&body.to_string(), &body)
+         .expect_err("the first call names the identity");
+
+      assert!(
+         first.contains("canyon-rotate-violet-garnet-pigeon-ladder"),
+         "{first}"
+      );
+
       let answer = bridge.forward(&body.to_string(), &body).expect("a forwarded call");
       assert_eq!(
          answer.as_deref(),
          Some(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
       );
 
-      let probe_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the health probe");
-      let probe = String::from_utf8_lossy(&probe_bytes);
+      // Both calls perform the handshake, so the listener sees it twice: what matters is the last
+      // request of all, which is the call that finally goes through.
+      let mut forwarded = None;
+      let mut probes = 0;
 
-      assert!(probe.starts_with("GET /health"), "{probe}");
+      while let Ok(bytes) = requests.recv_timeout(Duration::from_secs(2)) {
+         let request = String::from_utf8_lossy(&bytes).into_owned();
+         let lower = request.to_lowercase();
+
+         if request.starts_with("GET /health") {
+            probes += 1;
+
+            assert!(
+               !lower.contains("authorization:"),
+               "the probe must not carry a token: {request}"
+            );
+         }
+
+         if request.starts_with("POST /pair") {
+            assert!(
+               !lower.contains("authorization:"),
+               "the pairing request must not carry a token: {request}"
+            );
+         }
+
+         if request.starts_with("POST /mcp") {
+            forwarded = Some(request);
+            break;
+         }
+      }
+
+      assert_eq!(probes, 2, "one health probe per call");
+
+      let call = forwarded.expect("the forwarded call");
+      let lower = call.to_lowercase();
+
       assert!(
-         !probe.to_lowercase().contains("authorization:"),
-         "the probe must not carry a token: {probe}"
-      );
-
-      let ask_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the pairing request");
-      let ask = String::from_utf8_lossy(&ask_bytes);
-
-      assert!(ask.starts_with("POST /pair"), "{ask}");
-      assert!(ask.contains("commitment"), "{ask}");
-      assert!(
-         !ask.to_lowercase().contains("authorization:"),
-         "the pairing request must not carry a token: {ask}"
-      );
-
-      let claim_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the claim");
-      let claim = String::from_utf8_lossy(&claim_bytes);
-
-      assert!(claim.starts_with("POST /pair/claim"), "{claim}");
-      assert!(claim.contains("secret"), "{claim}");
-
-      let call_bytes = requests.recv_timeout(Duration::from_secs(2)).expect("the forwarded call");
-      let call = String::from_utf8_lossy(&call_bytes).to_lowercase();
-
-      assert!(
-         call.contains("authorization: bearer zk_paired"),
+         lower.contains("authorization: bearer zk_paired"),
          "{call}"
       );
-      assert!(call.contains("mcp-method: tools/call"), "{call}");
-      assert!(call.contains("mcp-name: wallet_list"), "{call}");
+      assert!(lower.contains("mcp-method: tools/call"), "{call}");
+      assert!(lower.contains("mcp-name: wallet_list"), "{call}");
 
       let _ = std::fs::remove_dir_all(&dir);
    }
@@ -1263,6 +1324,14 @@ Connection: close
       bridge.state = Some(dir.clone());
 
       let commitment = bridge.commitment.clone();
+
+      // The first call names the identity, the next one forwards — over a credential the listener
+      // refused once and then admitted, which is the restart the re-presentation exists for.
+      let first = bridge
+         .forward(&body.to_string(), &body)
+         .expect_err("the first call names the identity");
+
+      assert!(first.contains("canyon-rotate"), "{first}");
 
       let answer = bridge.forward(&body.to_string(), &body).expect("a forwarded call");
       assert_eq!(

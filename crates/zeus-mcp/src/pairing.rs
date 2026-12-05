@@ -90,6 +90,15 @@ pub fn identity(commitment: &[u8; 32]) -> String {
    out
 }
 
+/// What one collection found: whose approval it is, and whether a person gave it just now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+   pub profile: AgentProfileId,
+   /// Whether this collection is the one the window answered — as opposed to the book handing back an
+   /// approval a person gave for an earlier collection of the same commitment.
+   pub answered: bool,
+}
+
 /// What one ask found or started.
 pub struct Ask {
    pub state: State,
@@ -104,6 +113,9 @@ struct Entry {
    state: State,
    asked_at: Instant,
    decided_at: Option<Instant>,
+   /// Whether this entry is the book handing back an approval a person already gave, rather than the
+   /// request the window was drawn for.
+   remembered: bool,
 }
 
 /// An approval a person gave, kept after the credential it paid for was collected.
@@ -158,7 +170,6 @@ impl Book {
          };
       }
 
-
       if let Some(entry) = self.entries.get_mut(&commitment) {
          let standing = match entry.state {
             State::Approved => Some(State::Approved),
@@ -187,6 +198,7 @@ impl Book {
          entry.state = State::Pending;
          entry.asked_at = now;
          entry.decided_at = None;
+         entry.remembered = false;
 
          return Ask {
             state: State::Pending,
@@ -204,6 +216,7 @@ impl Book {
             state: State::Pending,
             asked_at: now,
             decided_at: None,
+            remembered: false,
          },
       );
 
@@ -267,6 +280,7 @@ impl Book {
             state: State::Approved,
             asked_at: now,
             decided_at: Some(now),
+            remembered: true,
          },
       );
    }
@@ -285,12 +299,21 @@ impl Book {
    }
 
    /// Take the profile an approved commitment belongs to, once. A second collection finds nothing.
-   pub fn take(&mut self, commitment: &[u8; 32], now: Instant) -> Option<AgentProfileId> {
+   ///
+   /// The first collection of one commitment is the one a person answered — that is the approval the
+   /// window collected. Any later collection of the same commitment in the same run comes from the
+   /// approval the book remembers, and implies a window a person never saw.
+   pub fn take(&mut self, commitment: &[u8; 32], now: Instant) -> Option<Taken> {
       if self.state(commitment, now)? != State::Approved {
          return None;
       }
 
-      self.entries.remove(commitment).map(|entry| entry.profile)
+      let entry = self.entries.remove(commitment)?;
+
+      Some(Taken {
+         profile: entry.profile,
+         answered: !entry.remembered,
+      })
    }
 
    /// Forget every request and every approval, saying whether there was anything to forget.
@@ -425,7 +448,10 @@ mod tests {
       book.decide(&commitment(1), true, now);
 
       assert_eq!(book.take(&commitment(2), now), None);
-      assert_eq!(book.take(&commitment(1), now), Some(profile));
+      assert_eq!(
+         book.take(&commitment(1), now).map(|taken| taken.profile),
+         Some(profile)
+      );
       assert_eq!(book.take(&commitment(1), now), None);
    }
 
@@ -464,16 +490,26 @@ mod tests {
       book.ask(commitment(7), profile.clone(), now);
       book.decide(&commitment(7), true, now);
 
-      assert_eq!(
-         book.take(&commitment(7), now),
-         Some(profile.clone())
+      let first = book.take(&commitment(7), now).expect("the approval");
+
+      assert_eq!(first.profile, profile);
+      assert!(
+         first.answered,
+         "the window is what collected this one"
       );
 
       let again = book.ask(commitment(7), profile.clone(), now);
 
       assert!(!again.fresh, "the comparison was already made");
       assert_eq!(again.state, State::Approved);
-      assert_eq!(book.take(&commitment(7), now), Some(profile));
+
+      let second = book.take(&commitment(7), now).expect("the remembered approval");
+
+      assert_eq!(second.profile, profile);
+      assert!(
+         !second.answered,
+         "nobody was asked this time, so the answer has to say so"
+      );
    }
 
    /// The approval is not an endless credential: it lapses, and a lapsed one asks again.
@@ -485,8 +521,9 @@ mod tests {
 
       book.ask(commitment(8), profile.clone(), now);
       book.decide(&commitment(8), true, now);
+
       assert_eq!(
-         book.take(&commitment(8), now),
+         book.take(&commitment(8), now).map(|taken| taken.profile),
          Some(profile.clone())
       );
 

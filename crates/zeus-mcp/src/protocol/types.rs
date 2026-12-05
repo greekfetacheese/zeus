@@ -165,6 +165,13 @@ pub fn call_error(error: &ToolError, modern: bool) -> Value {
 /// A client that names a revision this build speaks is answered with its own. Every handshake revision is
 /// a superset of the one before it, so answering a newer number would tell a client to assume fields it
 /// never asked about; a revision this build does not know falls back to the newest one it does.
+///
+/// `instructions` is here, not only in `server/discover`. The field is optional in both, and a client
+/// reads it from the answer to whichever handshake it opened with — the SDK this was tested against
+/// takes `result.instructions` from `initialize` and leaves it undefined unless the server sent it. It
+/// was only in `discover`, which a handshake-era client never calls, so the whole paragraph about the
+/// pairing — the one thing the model cannot infer — reached nobody: the agent approved a window it had
+/// never been told to tell the user about.
 pub fn initialize(ops: &dyn AgentOps, requested: Option<&str>) -> Value {
    let version = requested
       .filter(|version| LEGACY_VERSIONS.iter().any(|known| known.eq_ignore_ascii_case(version)))
@@ -174,6 +181,7 @@ pub fn initialize(ops: &dyn AgentOps, requested: Option<&str>) -> Value {
       "protocolVersion": version,
       "capabilities": capabilities(),
       "serverInfo": server_info(ops),
+      "instructions": INSTRUCTIONS,
    })
 }
 
