@@ -2793,6 +2793,8 @@ struct FakeState {
    pool_refusal: Option<PoolError>,
    /// Every window the port was asked to open, in order.
    windows: Vec<Handback>,
+   /// How many pairing windows the port was asked to draw.
+   pairing_windows: usize,
    /// When set, no window can be opened.
    windows_fail: bool,
    /// Every send the port was asked for, in order.
@@ -2863,6 +2865,10 @@ impl FakeOps {
 
    fn windows(&self) -> Vec<Handback> {
       self.state.lock().expect("the double").windows.clone()
+   }
+
+   fn pairing_windows(&self) -> usize {
+      self.state.lock().expect("the double").pairing_windows
    }
 
    fn fail_windows(&self) {
@@ -2937,7 +2943,10 @@ impl AgentOps for FakeOps {
       _identity: &str,
    ) -> OpsFuture<'_, PairDecision> {
       // The binary's stand-in always approves: the window it would draw is the app's, so a double that
-      // answered "no" would make the approval path untestable rather than convenient.
+      // answered "no" would make the approval path untestable rather than convenient. It counts them,
+      // because "does a second ask draw a second window" is the question a stuck agent answers.
+      self.state.lock().expect("the double").pairing_windows += 1;
+
       Box::pin(async { PairDecision::Approved })
    }
 
@@ -5129,6 +5138,109 @@ async fn a_lock_ends_the_sessions_and_the_listener_stays_up() {
    assert_eq!(
       refused.body.pointer("/error/code").and_then(Value::as_str),
       Some("AUTH_UNKNOWN_TOKEN")
+   );
+}
+
+/// A harness that lost its credential asks again with the secret it already holds, and the listener
+/// answers "approved" at once rather than drawing a second window for a comparison already made.
+///
+/// This is the loop the bridge cannot get out of by itself: a refused call tells the agent to call again,
+/// and every call that opens a window opens the next one. The window is counted through the double, so a
+/// second ask that draws one fails here instead of in somebody's session.
+#[tokio::test]
+async fn a_commitment_that_was_already_approved_pairs_again_without_a_second_window() {
+   let ops = Arc::new(FakeOps::new());
+   let fixture = Fixture::with_port(&[], &[], &[], ops.clone()).await;
+
+   let (secret, commitment) = pairing_secret();
+   let pairing = json!({
+      "profile": fixture.profile.to_string(),
+      "label": "tests",
+      "commitment": hex::encode(commitment),
+   })
+   .to_string();
+
+   // The fixture paired its own credential when it started, so every count here is a delta.
+   let drawn = ops.pairing_windows();
+
+   assert_eq!(
+      request(fixture.port, "POST", "/pair", &[], &pairing, None)
+         .await
+         .body
+         .get("state")
+         .and_then(Value::as_str),
+      Some("pending"),
+      "the first ask opens the window"
+   );
+   assert_eq!(
+      ops.pairing_windows() - drawn,
+      1,
+      "the first ask drew one"
+   );
+
+   let mut approved = false;
+
+   for _ in 0..100 {
+      let reply = request(fixture.port, "POST", "/pair", &[], &pairing, None).await;
+
+      if reply.body.get("state").and_then(Value::as_str) == Some("approved") {
+         approved = true;
+         break;
+      }
+
+      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+   }
+
+   assert!(approved, "the double's window answers yes");
+
+   let claim = json!({"commitment": hex::encode(commitment), "secret": secret}).to_string();
+   let first = request(
+      fixture.port,
+      "POST",
+      "/pair/claim",
+      &[],
+      &claim,
+      None,
+   )
+   .await;
+   assert_eq!(first.status, 200, "{}", first.body);
+   assert_eq!(
+      ops.pairing_windows() - drawn,
+      1,
+      "one window before the re-pair"
+   );
+
+   // The credential is spent. The harness asks again with the secret it kept — and is answered, not
+   // asked again.
+   let again = request(fixture.port, "POST", "/pair", &[], &pairing, None).await;
+
+   assert_eq!(
+      again.body.get("state").and_then(Value::as_str),
+      Some("approved"),
+      "a known identity is admitted rather than compared again: {}",
+      again.body
+   );
+
+   let second = request(
+      fixture.port,
+      "POST",
+      "/pair/claim",
+      &[],
+      &claim,
+      None,
+   )
+   .await;
+
+   assert_eq!(
+      second.status, 200,
+      "the claim collects a fresh credential: {}",
+      second.body
+   );
+
+   assert_eq!(
+      ops.pairing_windows() - drawn,
+      1,
+      "exactly one window was drawn, however many times the harness asked"
    );
 }
 

@@ -324,9 +324,13 @@ impl Bridge {
          ) {
             Ok((status, bytes)) => {
                if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
-                  // Zeus restarted and forgot every pairing. A fresh secret is what opens a new
-                  // window; reusing the old commitment would be refused as already collected.
-                  self.reset_pairing();
+                  // The listener was restarted, or the vault was locked, and every credential it minted
+                  // is gone. The secret this process still holds is the one a person approved, and the
+                  // listener remembers that approval: presenting it again is admitted at once, while a
+                  // fresh secret would be a different identity and therefore a window nobody asked for.
+                  // Minting one — which is what this used to do — is how an agent ends up in a loop of
+                  // identical windows, each asking for a comparison the person already made.
+                  self.token = None;
 
                   card = self.read_session()?;
                   self.port = card.port;
@@ -483,20 +487,6 @@ impl Bridge {
       })
    }
 
-   /// Forget the collected token and mint a new secret, which is what a restarted or locked Zeus needs.
-   fn reset_pairing(&mut self) {
-      self.token = None;
-      self.forget_paired();
-      self.forget_state_directory();
-
-      if let Ok((secret, commitment)) = fresh_secret() {
-         self.secret = secret;
-         self.commitment = commitment;
-      }
-
-      self.identity.clear();
-   }
-
    /// Remove a credential an older build wrote down.
    ///
    /// Nothing is kept any more — a restart pairs again, which is a window once per Zeus run rather than
@@ -509,17 +499,9 @@ impl Bridge {
       };
 
       let _ = std::fs::remove_file(dir.join(format!("bridge-{}.json", self.profile)));
-   }
 
-   /// Drop the harness's state directory when the token was the only thing in it.
-   ///
-   /// An empty directory is not a credential, but it is a landmark: a scanner learns the path is real
-   /// and watched for, and the next Zeus locks it again. Removing it leaves nothing behind.
-   fn forget_state_directory(&self) {
-      let Some(dir) = self.state.as_ref() else {
-         return;
-      };
-
+      // An empty directory is not a credential, but it is a landmark: a scanner learns the path is real
+      // and watched for. Removing it leaves nothing behind at all.
       if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none()) {
          let _ = std::fs::remove_dir(dir);
       }
@@ -855,6 +837,17 @@ mod tests {
 
    /// A stand-in for the listener: answers the three handshake routes and records every request.
    fn fake_listener(nonce: &'static str) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+      fake_listener_refusing(nonce, false)
+   }
+
+   /// The same listener, with a switch that makes every tool call a 401 once flipped.
+   ///
+   /// A 401 is what a restarted or locked Zeus answers, and it is the branch a bridge can get wrong in a
+   /// way nobody sees until the windows start repeating.
+   fn fake_listener_refusing(
+      nonce: &'static str,
+      refuses: bool,
+   ) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
       let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
       listener.set_nonblocking(true).expect("a non-blocking listener");
       let port = listener.local_addr().expect("an address").port();
@@ -862,6 +855,7 @@ mod tests {
 
       std::thread::spawn(move || {
          let deadline = Instant::now() + Duration::from_secs(5);
+         let mut refusals = 0;
 
          while Instant::now() < deadline {
             let Ok((mut stream, _)) = listener.accept() else {
@@ -876,6 +870,10 @@ mod tests {
                .map(<[u8]>::to_vec)
                .unwrap_or_default();
 
+            // The first call is refused; the second answers, which is what a bridge that re-presents
+            // the same secret gets once the listener has admitted it.
+            let refused = refuses && !path.starts_with(b"/health") && !path.starts_with(b"/pair");
+
             let answer = if path.starts_with(b"/health") {
                format!(r#"{{"status":"ok","nonce":"{nonce}"}}"#)
             } else if path.starts_with(b"/pair/claim") {
@@ -883,14 +881,24 @@ mod tests {
             } else if path.starts_with(b"/pair") {
                r#"{"state":"approved","identity":"canyon-rotate-violet-garnet-pigeon-ladder"}"#
                   .to_owned()
+            } else if refused && refusals == 0 {
+               refusals += 1;
+
+               r#"{"error":{"code":"AUTH_UNKNOWN_TOKEN","message":"gone"}}"#.to_owned()
             } else {
                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_owned()
             };
 
             let _ = sender.send(request);
 
+            let status = if refused && refusals == 1 && !answer.contains("result") {
+               "401 Unauthorized"
+            } else {
+               "200 OK"
+            };
+
             let head = format!(
-               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+               "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                answer.len()
             );
             let _ = stream.write_all(head.as_bytes());
@@ -1080,6 +1088,58 @@ Connection: close
    /// This is the property the whole change exists for: a token on a disk is a token every process
    /// running as the owner can read, and that process should have to make a window appear in front of
    /// the owner instead.
+   /// A refused credential is re-presented, not re-minted.
+   ///
+   /// A restarted or locked Zeus forgets every session. The bridge used to answer that by minting a fresh
+   /// secret — a new identity, and so a new window — while the answer it had just shown told the agent to
+   /// call again. That is a loop of windows, each asking for a comparison the person already made. The
+   /// secret is what they approved, so it is the same commitment that goes back.
+   #[test]
+   fn a_refused_credential_is_presented_again_rather_than_replaced() {
+      let (port, _requests) = fake_listener_refusing("run-one", true);
+
+      let dir = std::env::temp_dir().join(format!(
+         "zeus-mcp-bridge-refused-{}",
+         std::process::id()
+      ));
+      std::fs::create_dir_all(&dir).expect("a directory");
+      let session = dir.join("mcp.json");
+
+      std::fs::write(
+         &session,
+         serde_json::to_vec(&json!({"port": port, "nonce": "run-one"})).expect("the card"),
+      )
+      .expect("a card");
+
+      let body = json!({
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+              "name": "wallet_list",
+              "_meta": {"protocolVersion": "2025-11-25", "clientCapabilities": {}}
+          }
+      });
+
+      let mut bridge = Bridge::new("p".to_owned(), Some(session)).expect("a bridge");
+      bridge.state = Some(dir.clone());
+
+      let commitment = bridge.commitment.clone();
+
+      let answer = bridge.forward(&body.to_string(), &body).expect("a forwarded call");
+      assert_eq!(
+         answer.as_deref(),
+         Some(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
+      );
+
+      assert_eq!(
+         bridge.commitment, commitment,
+         "the identity a person approved is the one presented again"
+      );
+
+      let _ = std::fs::remove_dir_all(&dir);
+   }
+
    #[test]
    fn a_collected_token_is_never_written_down() {
       let dir = std::env::temp_dir().join(format!(

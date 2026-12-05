@@ -106,21 +106,58 @@ struct Entry {
    decided_at: Option<Instant>,
 }
 
+/// An approval a person gave, kept after the credential it paid for was collected.
+///
+/// The harness asks again as soon as its credential is refused — after a lock, a restart, or the end of a
+/// run — and it asks with the same secret, so the same commitment. Without this the listener would draw
+/// a second window for a comparison the person has already made, and the agent would follow the answer's
+/// own instruction ("call this tool again") round a loop nobody can get out of: every confirm opens the
+/// next window. It is not a credential — a commitment is the hash of a secret only that process holds —
+/// and it lapses with the rest of the book.
+struct Approval {
+   profile: AgentProfileId,
+   approved_at: Instant,
+}
+
+/// How long an approval made in this run may be presented again.
+///
+/// The listener's own session has the same ceiling, so an approval that outlives it would be the only
+/// thing standing between a harness and a window it cannot draw.
+const APPROVAL_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
+
 /// Every request and approval of this run, keyed by the commitment the bridge sent.
 pub struct Book {
    entries: HashMap<[u8; 32], Entry>,
+   /// The commitments a person approved, so the same harness is admitted without a second window.
+   approvals: HashMap<[u8; 32], Approval>,
 }
 
 impl Book {
    pub fn new() -> Self {
       Self {
          entries: HashMap::new(),
+         approvals: HashMap::new(),
       }
    }
 
    /// Note that a run wants to connect, starting a request when there is not one still standing.
    pub fn ask(&mut self, commitment: [u8; 32], profile: AgentProfileId, now: Instant) -> Ask {
       let identity = identity(&commitment);
+
+      // The same harness, coming back for a credential the listener has already spent: the comparison was
+      // made, so it is answered rather than asked again.
+      if let Some(approval) = self.standing_approval(&commitment, now) {
+         if self.state(&commitment, now) != Some(State::Approved) {
+            self.renew(commitment, approval.profile.clone(), now);
+         }
+
+         return Ask {
+            state: State::Approved,
+            identity,
+            fresh: false,
+         };
+      }
+
 
       if let Some(entry) = self.entries.get_mut(&commitment) {
          let standing = match entry.state {
@@ -190,7 +227,48 @@ impl Book {
             State::Denied
          };
          entry.decided_at = Some(now);
+
+         let profile = entry.profile.clone();
+
+         if approved {
+            // An approval is worth a credential, and worth being recognised when the harness comes back
+            // with the same one. Refusals are not kept: a no is meant to stay a no until the cooldown.
+            self.approvals.insert(
+               *commitment,
+               Approval {
+                  profile,
+                  approved_at: now,
+               },
+            );
+         } else {
+            self.approvals.remove(commitment);
+         }
       }
+   }
+
+   /// The approval a person gave for this commitment, if it is still one.
+   fn standing_approval(&mut self, commitment: &[u8; 32], now: Instant) -> Option<Approval> {
+      self.approvals.retain(|_, approval| {
+         now.saturating_duration_since(approval.approved_at) < APPROVAL_LIFETIME
+      });
+
+      self.approvals.get(commitment).map(|approval| Approval {
+         profile: approval.profile.clone(),
+         approved_at: approval.approved_at,
+      })
+   }
+
+   /// Put an approval back into the state it buys, so the next `take` collects it again.
+   fn renew(&mut self, commitment: [u8; 32], profile: AgentProfileId, now: Instant) {
+      self.entries.insert(
+         commitment,
+         Entry {
+            profile,
+            state: State::Approved,
+            asked_at: now,
+            decided_at: Some(now),
+         },
+      );
    }
 
    /// Where a commitment stands, without changing anything but the expiry it reports.
@@ -221,8 +299,9 @@ impl Book {
    /// vault locked must not hand out a token after it. The answer lets a caller reconciled every frame
    /// log once instead of once per frame.
    pub fn clear(&mut self) -> bool {
-      let had = !self.entries.is_empty();
+      let had = !self.entries.is_empty() || !self.approvals.is_empty();
       self.entries.clear();
+      self.approvals.clear();
       had
    }
 
@@ -368,6 +447,71 @@ mod tests {
          Some(State::Expired)
       );
       assert_eq!(book.take(&commitment(3), now), None);
+   }
+
+   /// A harness that comes back with the identity it was approved for is admitted without a second
+   /// window.
+   ///
+   /// This is the loop the bridge cannot escape on its own: it loses its credential, the answer tells it
+   /// to call again, and every call asks. An approval that survives its own collection is what makes the
+   /// second ask a yes rather than another comparison nobody has been asked to make.
+   #[test]
+   fn an_approval_answers_the_same_commitment_after_its_credential_was_collected() {
+      let mut book = Book::new();
+      let profile = AgentProfileId::generate();
+      let now = Instant::now();
+
+      book.ask(commitment(7), profile.clone(), now);
+      book.decide(&commitment(7), true, now);
+
+      assert_eq!(
+         book.take(&commitment(7), now),
+         Some(profile.clone())
+      );
+
+      let again = book.ask(commitment(7), profile.clone(), now);
+
+      assert!(!again.fresh, "the comparison was already made");
+      assert_eq!(again.state, State::Approved);
+      assert_eq!(book.take(&commitment(7), now), Some(profile));
+   }
+
+   /// The approval is not an endless credential: it lapses, and a lapsed one asks again.
+   #[test]
+   fn an_approval_lapses_and_then_asks_again() {
+      let mut book = Book::new();
+      let profile = AgentProfileId::generate();
+      let now = Instant::now();
+
+      book.ask(commitment(8), profile.clone(), now);
+      book.decide(&commitment(8), true, now);
+      assert_eq!(
+         book.take(&commitment(8), now),
+         Some(profile.clone())
+      );
+
+      let late = now + APPROVAL_LIFETIME;
+
+      assert!(
+         book.ask(commitment(8), profile, late).fresh,
+         "a lapsed approval asks again"
+      );
+   }
+
+   /// A no is not an approval: the refused commitment still has to wait out its cooldown.
+   #[test]
+   fn a_refused_commitment_is_not_remembered_as_approved() {
+      let mut book = Book::new();
+      let profile = AgentProfileId::generate();
+      let now = Instant::now();
+
+      book.ask(commitment(9), profile.clone(), now);
+      book.decide(&commitment(9), false, now);
+
+      assert!(
+         !book.ask(commitment(9), profile, now).fresh,
+         "the refusal stands"
+      );
    }
 
    #[test]
