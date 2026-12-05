@@ -385,31 +385,56 @@ impl Bridge {
                self.forget_paired();
                return Ok(());
             }
-            // The window is up and nobody has answered it. This is an answer rather than an error:
-            // the words are in it, and the instruction to stop is what makes the agent show them
-            // instead of writing on into a tool call whose approval the person has not seen yet.
+            // Nobody has answered the window yet. This is an answer rather than an error: the words are
+            // in it, and the instruction to stop is what makes the agent show them instead of writing on
+            // into a tool call whose approval the person has not seen.
             "pending" => {
-               return Err(format!(
-                  "STOP and show the user this identity: {}. Zeus has a confirmation window open, \
-                   asking them to approve it. Ask them to check the words match what Zeus shows, \
-                   then confirm or reject it there. This call ended so the harness would not hang; \
-                   call this tool again once they have answered.",
-                  self.identity
-               ));
+               if Instant::now() >= deadline {
+                  return Err(self.show_the_identity("Zeus is waiting for them to approve it"));
+               }
+
+               std::thread::sleep(PAIR_POLL);
             }
-            _ => {}
+            // A refusal is not a window: asking again would draw the same answer for the rest of the
+            // call, and dressing it up as "show this identity" hands the agent words for a window that
+            // does not exist. Say what it was, and stop.
+            other => return Err(self.refused(other)),
          }
-
-         if Instant::now() >= deadline {
-            return Err(format!(
-               "STOP and show the user this identity: {}. Zeus is waiting for them to approve it — \
-                this call ended so the harness would not hang",
-               self.identity
-            ));
-         }
-
-         std::thread::sleep(PAIR_POLL);
       }
+   }
+
+   /// The answer a refused ask becomes: what happened, and what to do about it.
+   ///
+   /// A refusal is not a window, so it does not get the "show the user these words" instruction: there
+   /// are no words on screen to compare. And a no is a no — telling the agent to ask again for the thing
+   /// the person just refused is how a model ends up arguing with them.
+   fn refused(&self, state: &str) -> String {
+      let (reason, next) = match state {
+         "denied" => (
+            "the person refused this connection in Zeus",
+            "Do not retry it; ask them what they want to change before you call again.",
+         ),
+         "expired" => (
+            "the window closed before it was answered",
+            "Ask the user to approve it while it is open, then call this tool again.",
+         ),
+         _ => (
+            "Zeus is not ready to pair this connection",
+            "Ask the user to check Settings → Agents → Connect, then call this tool again.",
+         ),
+      };
+
+      format!("{reason}. No credential was issued and nothing was sent. {next}")
+   }
+
+   /// The answer an open window becomes: the words, and the instruction to stop.
+   fn show_the_identity(&self, waiting: &str) -> String {
+      format!(
+         "STOP and show the user this identity: {}. {waiting}. Ask them to check the words match what \
+          Zeus shows, then confirm or reject it there. This call ended so the harness would not hang; \
+          call this tool again once they have answered.",
+         self.identity
+      )
    }
 
    /// Ask Zeus where this commitment stands, storing the identity it renders.
@@ -430,13 +455,27 @@ impl Bridge {
       }
 
       if !status.is_success() {
-         return Err(
-            answer
-               .pointer("/error/message")
-               .and_then(Value::as_str)
-               .unwrap_or("Zeus refused the pairing request")
-               .to_owned(),
-         );
+         let code = answer
+            .pointer("/error/code")
+            .and_then(Value::as_str)
+            .unwrap_or("PAIRING_REFUSED");
+         let message = answer
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("Zeus refused the pairing request");
+
+         return Err(match code {
+            // A profile nobody created is not a window that will open: retrying draws the same answer,
+            // and the person needs to read the sentence rather than look for words on screen.
+            "PAIRING_UNKNOWN_PROFILE" => format!(
+               "{message} Nothing can be approved until that profile exists, so no window was opened \
+                and no call was sent."
+            ),
+            "AUTH_LOCKED" => format!(
+               "{message} The window cannot be drawn while Zeus is locked, so no call was sent."
+            ),
+            other => format!("{message} ({other})"),
+         });
       }
 
       Ok(answer.get("state").and_then(Value::as_str).unwrap_or("pending").to_owned())
@@ -1088,6 +1127,105 @@ Connection: close
    /// This is the property the whole change exists for: a token on a disk is a token every process
    /// running as the owner can read, and that process should have to make a window appear in front of
    /// the owner instead.
+   /// A refusal is not dressed up as a window.
+   ///
+   /// The pairing route can refuse before any window exists — a profile nobody created, a locked vault —
+   /// and the answer used to be built from the state word alone, so the agent was told to show "this
+   /// identity" for a window that was never drawn. What the person needs is the sentence Zeus wrote.
+   #[test]
+   fn a_refused_pairing_says_what_zeus_said_and_not_show_this_identity() {
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+      listener.set_nonblocking(true).expect("a non-blocking listener");
+      let port = listener.local_addr().expect("an address").port();
+
+      std::thread::spawn(move || {
+         let deadline = Instant::now() + Duration::from_secs(2);
+
+         while Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+               std::thread::sleep(Duration::from_millis(5));
+               continue;
+            };
+
+            let _ = read_request(&mut stream);
+
+            let answer = r#"{"error":{"code":"PAIRING_UNKNOWN_PROFILE","message":"Zeus has no agent profile bbdb599c."}}"#;
+            let head = format!(
+               "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+               answer.len()
+            );
+
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(answer.as_bytes());
+         }
+      });
+
+      let mut bridge = Bridge::new("bbdb599c".to_owned(), None).expect("a bridge");
+      bridge.port = port;
+
+      let error = bridge
+         .ensure_token(Duration::from_millis(300))
+         .expect_err("an unknown profile cannot pair");
+
+      assert!(
+         error.contains("Zeus has no agent profile"),
+         "{error}"
+      );
+      assert!(
+         !error.contains("STOP and show the user this identity"),
+         "there is no window to show words for: {error}"
+      );
+      assert!(bridge.token.is_none());
+   }
+
+   /// A no is a no: the answer says not to retry it, and does not dress it up as a window.
+   #[test]
+   fn a_denied_pairing_asks_the_agent_not_to_retry_it() {
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+      listener.set_nonblocking(true).expect("a non-blocking listener");
+      let port = listener.local_addr().expect("an address").port();
+
+      std::thread::spawn(move || {
+         let deadline = Instant::now() + Duration::from_secs(2);
+
+         while Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+               std::thread::sleep(Duration::from_millis(5));
+               continue;
+            };
+
+            let _ = read_request(&mut stream);
+
+            let answer =
+               r#"{"state":"denied","identity":"canyon-rotate-violet-garnet-pigeon-ladder"}"#;
+            let head = format!(
+               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+               answer.len()
+            );
+
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(answer.as_bytes());
+         }
+      });
+
+      let mut bridge = Bridge::new("p".to_owned(), None).expect("a bridge");
+      bridge.port = port;
+
+      let error = bridge
+         .ensure_token(Duration::from_millis(300))
+         .expect_err("a refusal is not a credential");
+
+      assert!(
+         error.contains("the person refused this connection"),
+         "{error}"
+      );
+      assert!(error.contains("Do not retry it"), "{error}");
+      assert!(
+         !error.contains("STOP and show the user this identity"),
+         "a refusal is not a window: {error}"
+      );
+   }
+
    /// A refused credential is re-presented, not re-minted.
    ///
    /// A restarted or locked Zeus forgets every session. The bridge used to answer that by minting a fresh

@@ -53,6 +53,11 @@ Pairing comes first. The first call of a run opens a confirmation window in Zeus
    further answer until they have answered. Zeus raises its window in front of them when it opens, so \
    the words matching on both sides is the whole check.
 
+A refusal is not a window. When a call answers PAIRING_UNKNOWN_PROFILE, the profile id in the harness's \
+   config is not one Zeus has — paste the current snippet from Settings → Agents → Connect rather than \
+   retrying; nothing will be approved until it matches. When it answers AUTH_LOCKED, ask the user to \
+   unlock Zeus.
+
 Writes ask first. A new agent is in the mode where every state change opens Zeus's own confirmation \
    window, so a write may answer USER_ACTION_REQUIRED with the window already up: tell the user which \
    action is waiting for them there, and stop rather than retrying until they have answered. The grant \

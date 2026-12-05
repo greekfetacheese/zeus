@@ -61,6 +61,11 @@ command is not a secret.
 | Claude Code | stdio | `claude mcp add --transport stdio zeus -- "<path-to-zeus>" mcp-bridge --profile <profile-id> --session "<path-to-data>/mcp.json"` |
 | Any harness with a JSON config | stdio | `{"mcpServers": {"zeus": {"command": "<path-to-zeus>", "args": ["mcp-bridge", "--profile", "<profile-id>", "--session", "<path-to-data>/mcp.json"]}}}` |
 
+The profile id in the command is the one in Zeus's own Connect panel. A snippet copied from an older
+build, or a profile deleted and created again, carries an id Zeus no longer has: the first call then
+refuses with **PAIRING_UNKNOWN_PROFILE** and names that id, so you can compare it with the panel and
+paste the current snippet. Nothing is approved and no window opens until the id matches.
+
 Any harness that speaks MCP over stdio uses the same bridge. The Connect panel copies the JSON shape,
 because that is the one harnesses write into their own config files; Claude Code's add line is the same
 command typed by hand.

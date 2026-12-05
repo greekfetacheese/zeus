@@ -5141,6 +5141,49 @@ async fn a_lock_ends_the_sessions_and_the_listener_stays_up() {
    );
 }
 
+/// A profile nobody created is named in the refusal, because the person who pasted the snippet is the
+/// only one who can compare the id with the one in Zeus — and an agent reading "no profile has that id"
+/// has nothing to say about it.
+#[tokio::test]
+async fn an_unknown_profile_is_named_in_the_pairing_refusal() {
+   let fixture = Fixture::with_port(&[], &[], &[], Arc::new(FakeOps::new())).await;
+
+   let unknown = "bbdb599c8dc0f9728083868c56b763ad";
+   let (_, commitment) = pairing_secret();
+
+   let reply = request(
+      fixture.port,
+      "POST",
+      "/pair",
+      &[],
+      &json!({
+         "profile": unknown,
+         "label": "tests",
+         "commitment": hex::encode(commitment),
+      })
+      .to_string(),
+      None,
+   )
+   .await;
+
+   assert_eq!(reply.status, 404);
+   assert_eq!(
+      reply.body.pointer("/error/code").and_then(Value::as_str),
+      Some("PAIRING_UNKNOWN_PROFILE")
+   );
+
+   let message = reply.body.pointer("/error/message").and_then(Value::as_str).expect("a message");
+
+   assert!(
+      message.contains(unknown),
+      "the refusal names the id the harness was started with: {message}"
+   );
+   assert!(
+      message.contains("Connect panel"),
+      "and says where the real id is: {message}"
+   );
+}
+
 /// A harness that lost its credential asks again with the secret it already holds, and the listener
 /// answers "approved" at once rather than drawing a second window for a comparison already made.
 ///

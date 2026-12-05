@@ -528,10 +528,16 @@ async fn pair(body: Value, server: Arc<Server>) -> Result<Response, Rejection> {
    let Some(profile) =
       profile_id(&request.profile).and_then(|id| server.ctx.agent_profiles().profile(&id))
    else {
+      // The id in the message, because the only caller who sees this is the person who pasted the
+      // snippet: an agent told "no profile has that id" has nothing to compare it with or to say.
       return Ok(pair_refusal(
          StatusCode::NOT_FOUND,
          "PAIRING_UNKNOWN_PROFILE",
-         "no agent profile has that id",
+         &format!(
+            "Zeus has no agent profile {}. Creating one in {} makes an id of its own — copy the id \
+             from the Connect panel, not the one in an older config.",
+            request.profile, crate::protocol::GRANT_LOCATION
+         ),
       ));
    };
 
@@ -627,7 +633,10 @@ async fn claim(body: Value, server: Arc<Server>) -> Result<Response, Rejection> 
       return Ok(pair_refusal(
          StatusCode::NOT_FOUND,
          "PAIRING_UNKNOWN_PROFILE",
-         "the profile was deleted after it was approved",
+         &format!(
+            "the profile {profile} approved for this connection was deleted in Zeus before the \
+             credential was collected; pair again with a profile that exists"
+         ),
       ));
    };
 
