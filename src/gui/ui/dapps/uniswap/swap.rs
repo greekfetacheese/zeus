@@ -22,6 +22,7 @@ use std::{collections::HashSet, time::Instant};
 use zeus_eth::alloy_rpc_types::Block;
 use zeus_eth::revm::context::ContextTr;
 
+use crate::core::sim::approval_diff::{ApprovalCandidate, ApprovalKind};
 use crate::core::sim::diff::DiffProbe;
 use crate::core::{
    AgentEnv, Amount, ApproveSimulation, DecodedEvent, DiffWatch, SendTxOptions, SendTxRequest,
@@ -2237,16 +2238,33 @@ pub(crate) async fn swap_via_ur(
    let permit2_addr = address_book::permit2_contract(chain.id())?;
 
    // What the swap moves, read before the fork runs. The calldata does not exist yet — it needs the
-   // Permit2 signature and is encoded twice — so the probe starts without it: the pre-state is the
-   // portfolio plus the router, and everything the swap touches is added from its logs after the
-   // simulation. Without this the analysis reaches the confirmation with no diffs at all.
+   // Permit2 signature and is encoded twice — so the probe starts without it: the pre-state is what the
+   // watch names, and everything else the swap touches is added from its logs after the simulation.
+   // Without this the analysis reaches the confirmation with no diffs at all.
+   //
    // The contracts a swap can move are the ones it names: the two currencies of the trade, and the two
-   // allowances `handle_approve` can write below — the token's to Permit2 and Permit2's to the router.
-   // Nothing else can reach the signer's balance through Zeus's own calldata.
-   let watch = DiffWatch::exact([currency_in.address(), currency_out.address()]).with_approvals([
-      (currency_in.address(), permit2_addr),
-      (currency_in.address(), router_addr),
-   ]);
+   // allowances this flow writes — `handle_approve` below is a plain ERC-20 `approve` of the token for
+   // Permit2, while the router's right to spend it is an entry in the permit registry. Which is which is
+   // stated here and never inferred from the spender: Permit2-as-spender is the token's own allowance,
+   // the router-as-spender is the registry's.
+   let mut approvals = vec![ApprovalCandidate {
+      kind: ApprovalKind::Permit2,
+      token: currency_in.address(),
+      spender: router_addr,
+   }];
+
+   // Only a token input has an approve to write: a native input never touches Permit2, and the zero
+   // address is the native currency's, so the pair would name nothing.
+   if !currency_in.address().is_zero() {
+      approvals.push(ApprovalCandidate {
+         kind: ApprovalKind::Erc20,
+         token: currency_in.address(),
+         spender: permit2_addr,
+      });
+   }
+
+   let watch =
+      DiffWatch::exact([currency_in.address(), currency_out.address()]).with_approvals(approvals);
 
    let probe = DiffProbe::start(
       ctx.clone(),

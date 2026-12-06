@@ -3,6 +3,7 @@
 //! Log `Transfer` values are untrusted (eg. a Fake Airdrop). Amounts here
 //! come from native account balance and ERC-20 `balanceOf`.
 
+use super::approval_diff::ApprovalCandidate;
 use serde::{Deserialize, Serialize};
 use zeus_eth::{
    abi::{erc721, erc1155},
@@ -187,18 +188,21 @@ pub fn token_change(
 /// mentions, and only the portfolio sweep sees it.
 ///
 /// `DiffWatch::Exact` is for the flows whose movement is known before the fork runs: Zeus builds the
-/// calldata itself, to a router or protocol it names, and the set of contracts the signer can gain or lose
-/// is exactly the one the flow can list. It probes those and the call target, and nothing else.
+/// calldata itself, to a router or protocol it names, and every contract the move can touch is one the
+/// flow can list. The pre-state fetch reads exactly what the watch names, so it overlaps the fork; the
+/// simulation's own logs are still folded in afterwards, so a hop through a token the flow did not list
+/// still gets its row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum DiffWatch {
    /// The portfolio, the call target and every log address. Today's behaviour, and the default.
    #[default]
    Discovered,
-   /// Only these contracts: each one is probed for the signer's balance, and each pair for its allowance.
+   /// Only these contracts: each one is probed for the signer's balance, and each allowance for its value.
    Exact {
       tokens: Vec<Address>,
-      /// `(token, spender)` allowances to read. The token side is read for its balance as well.
-      approvals: Vec<(Address, Address)>,
+      /// The allowances to read, each with the kind of allowance it is — see `watched_allowances` for
+      /// why the kind has to travel with the pair instead of being inferred from the spender.
+      approvals: Vec<ApprovalCandidate>,
    },
 }
 
@@ -213,26 +217,23 @@ impl DiffWatch {
       }
    }
 
-   /// Add the allowances to read, `(token, spender)`. A token joins the balance list too: an allowance
+   /// Add the allowances to read, each with its kind. A token joins the balance list too: an allowance
    /// change is always reported beside the balance it belongs to.
    #[must_use]
-   pub fn with_approvals(
-      mut self,
-      approvals: impl IntoIterator<Item = (Address, Address)>,
-   ) -> Self {
-      let approvals: Vec<(Address, Address)> = approvals.into_iter().collect();
+   pub fn with_approvals(mut self, approvals: impl IntoIterator<Item = ApprovalCandidate>) -> Self {
+      let approvals: Vec<ApprovalCandidate> = approvals.into_iter().collect();
 
       if let Self::Exact {
          tokens,
          approvals: held,
       } = &mut self
       {
-         for (token, _) in &approvals {
-            tokens.push(*token);
+         for candidate in &approvals {
+            tokens.push(candidate.token);
          }
 
          *tokens = dedup(std::mem::take(tokens));
-         *held = dedup_pairs(approvals);
+         *held = dedup_candidates(approvals);
       }
 
       self
@@ -257,17 +258,18 @@ fn dedup(addresses: Vec<Address>) -> Vec<Address> {
    out
 }
 
-fn dedup_pairs(pairs: Vec<(Address, Address)>) -> Vec<(Address, Address)> {
-   let mut out = Vec::with_capacity(pairs.len());
+fn dedup_candidates(candidates: Vec<ApprovalCandidate>) -> Vec<ApprovalCandidate> {
+   let mut out = Vec::with_capacity(candidates.len());
 
-   for pair in pairs {
-      if !out.contains(&pair) {
-         out.push(pair);
+   for candidate in candidates {
+      if !out.contains(&candidate) {
+         out.push(candidate);
       }
    }
 
    out
 }
+
 /// Token contracts to `balanceOf` for the signer.
 ///
 /// Portfolio holdings catch silent drains. `interact_to` and log addresses
@@ -396,6 +398,7 @@ fn push_nft_candidate(out: &mut Vec<NftCandidate>, candidate: NftCandidate) {
 #[cfg(test)]
 mod tests {
    use super::*;
+   use crate::sim::approval_diff::ApprovalKind;
    use zeus_eth::{
       abi::{erc721::IERC721, erc1155::IERC1155},
       alloy_primitives::address,
@@ -890,10 +893,20 @@ mod tests {
       assert_eq!(tokens, &vec![token(0x11)]);
    }
 
+   fn allowance(kind: ApprovalKind, token: Address, spender: Address) -> ApprovalCandidate {
+      ApprovalCandidate {
+         kind,
+         token,
+         spender,
+      }
+   }
+
    #[test]
    fn an_allowance_brings_its_token_into_the_balance_list() {
-      let watch = DiffWatch::exact([token(0x11)])
-         .with_approvals([(token(0x22), token(0x33)), (token(0x22), token(0x33))]);
+      let watch = DiffWatch::exact([token(0x11)]).with_approvals([
+         allowance(ApprovalKind::Erc20, token(0x22), token(0x33)),
+         allowance(ApprovalKind::Erc20, token(0x22), token(0x33)),
+      ]);
 
       let DiffWatch::Exact { tokens, approvals } = &watch else {
          panic!("an exact watch is exact");
@@ -901,6 +914,31 @@ mod tests {
 
       // The allowance's token joins the balances, so its row can be read; the pair is not duplicated.
       assert_eq!(tokens, &vec![token(0x11), token(0x22)]);
-      assert_eq!(approvals, &vec![(token(0x22), token(0x33))]);
+      assert_eq!(
+         approvals,
+         &vec![allowance(ApprovalKind::Erc20, token(0x22), token(0x33))]
+      );
+   }
+
+   /// The kind is what decides which contract an allowance is read from, so it travels with the pair
+   /// and is not collapsed by the dedup: the same token and spender read two ways are two rows.
+   #[test]
+   fn the_same_pair_read_two_ways_is_two_allowances() {
+      let watch = DiffWatch::exact([]).with_approvals([
+         allowance(ApprovalKind::Erc20, token(0x22), token(0x33)),
+         allowance(ApprovalKind::Permit2, token(0x22), token(0x33)),
+      ]);
+
+      let DiffWatch::Exact { approvals, .. } = &watch else {
+         panic!("an exact watch is exact");
+      };
+
+      assert_eq!(
+         approvals,
+         &vec![
+            allowance(ApprovalKind::Erc20, token(0x22), token(0x33)),
+            allowance(ApprovalKind::Permit2, token(0x22), token(0x33)),
+         ]
+      );
    }
 }

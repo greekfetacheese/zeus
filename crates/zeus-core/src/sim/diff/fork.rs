@@ -7,9 +7,7 @@ use super::state::{
    AfterState, BeforeState, NftRequest, known_approvals, not_in, split_approval_pairs,
 };
 use crate::ZeusCtx;
-use crate::sim::approval_diff::{
-   ApprovalCandidate, ApprovalDiff, ApprovalKind, collect_approval_candidates,
-};
+use crate::sim::approval_diff::{ApprovalCandidate, ApprovalDiff, collect_approval_candidates};
 use crate::sim::balance_diff::{BalanceDiff, DiffWatch, collect_token_candidates};
 use anyhow::anyhow;
 use std::sync::Arc;
@@ -42,6 +40,8 @@ pub struct DiffProbe {
    known_erc20: Vec<(Address, Address)>,
    known_permit2: Vec<(Address, Address)>,
    permit2: Option<Address>,
+   /// Whether the caller vetted the callee. An exact probe never sweeps the portfolio, at either step.
+   discovers: bool,
    before_handle: Option<tokio::task::JoinHandle<BeforeState>>,
    semaphore: Arc<Semaphore>,
 }
@@ -66,7 +66,7 @@ impl DiffProbe {
          // A vetted callee: the flow listed every contract it can move, so that list is the whole pre-state.
          DiffWatch::Exact { tokens, approvals } => {
             let tokens = collect_watched(tokens, interact_to);
-            let candidates = watched_approvals(approvals, permit2);
+            let candidates = watched_allowances(approvals);
 
             (tokens, candidates)
          }
@@ -141,6 +141,7 @@ impl DiffProbe {
          known_erc20,
          known_permit2,
          permit2,
+         discovers: watch.discovers(),
          before_handle,
          semaphore,
       }
@@ -155,13 +156,25 @@ impl DiffProbe {
       logs: &[Log],
       evm: &mut Evm2<DB>,
    ) -> MeasuredDiffs {
-      let portfolio = ctx.get_portfolio(chain.id(), self.from);
+      // A vetted flow already named every contract it can touch, so the portfolio sweep is the overhead
+      // the watch exists to remove: an exact probe reads what the watch and the logs named. A discovered
+      // one still reads the portfolio — that is the only thing that catches a token the callee moved
+      // without ever naming it.
+      let tokens = if self.discovers {
+         let portfolio = ctx.get_portfolio(chain.id(), self.from);
 
-      let tokens = collect_token_candidates(
-         portfolio.tokens().iter().map(|t| t.address),
-         self.interact_to,
-         logs.iter().map(|log| log.address),
-      );
+         collect_token_candidates(
+            portfolio.tokens().iter().map(|t| t.address),
+            self.interact_to,
+            logs.iter().map(|log| log.address),
+         )
+      } else {
+         collect_token_candidates(
+            [],
+            self.interact_to,
+            logs.iter().map(|log| log.address),
+         )
+      };
 
       let candidates = collect_approval_candidates(
          self.from,
@@ -248,41 +261,19 @@ fn collect_watched(tokens: &[Address], interact_to: Address) -> Vec<Address> {
    out
 }
 
-/// The allowance candidates an exact watch names.
+/// The allowance candidates an exact watch names, as written.
 ///
-/// A pair is read as the allowance the flow is about to change; `None` from the permit registry means the
-/// caller named a token that is not an ERC-20, and the candidate is skipped rather than guessed.
-fn watched_approvals(
-   approvals: &[(Address, Address)],
-   permit2: Option<Address>,
-) -> Vec<ApprovalCandidate> {
-   let mut out = Vec::with_capacity(approvals.len());
-
-   for &(token, spender) in approvals {
-      if token.is_zero() || spender.is_zero() {
-         continue;
-      }
-
-      // Permit2 is the only spender whose allowance lives in the permit registry rather than in the token:
-      // it is the spender a swap names, and its allowance is the one `handle_approve` writes.
-      let kind = if Some(spender) == permit2 {
-         ApprovalKind::Permit2
-      } else {
-         ApprovalKind::Erc20
-      };
-
-      if !out.iter().any(|cand: &ApprovalCandidate| {
-         cand.kind == kind && cand.token == token && cand.spender == spender
-      }) {
-         out.push(ApprovalCandidate {
-            kind,
-            token,
-            spender,
-         });
-      }
-   }
-
-   out
+/// The kind is the caller's to state and never inferred here: where an allowance lives is a property of
+/// the flow, not of the spender. A swap's `approve` writes the token's own `allowance` for Permit2 as
+/// the spender, while the router's spending right is an entry in the permit registry — so reading
+/// "spender == Permit2 means the registry" mixes the two up in both directions, and the pair a flow
+/// named then returns "unchanged" from a contract that never held the number.
+fn watched_allowances(approvals: &[ApprovalCandidate]) -> Vec<ApprovalCandidate> {
+   approvals
+      .iter()
+      .filter(|cand| !cand.token.is_zero() && !cand.spender.is_zero())
+      .copied()
+      .collect()
 }
 
 /// A [`DiffProbe`] measured against a finished simulation.

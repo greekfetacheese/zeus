@@ -708,6 +708,8 @@ async fn unshield_via_paymaster(
       from,
       interact_to,
       handle_ops_data.clone(),
+      // A sweep, not a watch: whatever is passed here is read for balances only, so it must stay
+      // `Discovered` or the portfolio that catches a silently moved token is gone.
       &DiffWatch::default(),
    );
 
