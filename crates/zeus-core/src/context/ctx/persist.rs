@@ -355,6 +355,13 @@ impl ZeusCtx {
       let wallets: HashSet<_> =
          self.get_all_wallets_info().into_iter().map(|wallet| wallet.address).collect();
 
+      // This prune is a writer of the same document as [`Self::save_agent_profiles`], so it takes the same
+      // lock: an import's prune and a Settings edit's save can be asked for at the same moment, and the one
+      // that read the older store would otherwise land last and undo the newer grant. The lock is released
+      // here rather than held across the load above, because a caller that loads and then saves must not
+      // nest it.
+      let _saving = agent_save_lock();
+
       if store.retain_wallets(&wallets) > 0
          && let Err(e) = store.save(&key)
       {
