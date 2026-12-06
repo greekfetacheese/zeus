@@ -34,6 +34,9 @@ pub struct DiffProbe {
    interact_to: Address,
    call_data: Bytes,
    tokens_pre: Vec<Address>,
+   /// The allowance pairs the caller named, kept whole: the kind a candidate carries is part of its
+   /// identity, so the measure step needs the candidates themselves and not the split pairs.
+   candidates_pre: Vec<ApprovalCandidate>,
    erc20_pre: Vec<(Address, Address)>,
    permit2_pre: Vec<(Address, Address)>,
    nft_pre: NftRequest,
@@ -135,6 +138,7 @@ impl DiffProbe {
          interact_to,
          call_data,
          tokens_pre,
+         candidates_pre,
          erc20_pre,
          permit2_pre,
          nft_pre,
@@ -181,14 +185,23 @@ impl DiffProbe {
          )
       };
 
-      let candidates = collect_approval_candidates(
+      // Seeded from the watch for the reason the tokens above are: a pair the before side read and the
+      // after side never measured is dropped by `combine_diffs`, so an allowance the watch named would
+      // come back looking unchanged whether it changed or not.
+      let mut candidates = self.candidates_pre.clone();
+
+      for cand in collect_approval_candidates(
          self.from,
          self.interact_to,
          &self.call_data,
          logs,
          self.known_erc20,
          self.known_permit2,
-      );
+      ) {
+         if !candidates.contains(&cand) {
+            candidates.push(cand);
+         }
+      }
 
       let nft = NftRequest::collect(
          &ctx,
