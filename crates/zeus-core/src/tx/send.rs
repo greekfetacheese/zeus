@@ -986,18 +986,6 @@ pub async fn send_transaction(
       ));
    }
 
-   // An EIP-7702 authorization hands a contract control of the account, and the analysis cannot carry one:
-   // the fork runs the delegation as given, so an analysis is always of a call made without it. A request
-   // that passes both was simulated as one transaction and would broadcast another — and the grant, which
-   // reads only the analysis, would never see the delegation.
-   if !authorization_list.is_empty() {
-      return Err(anyhow!(
-         "a transaction carrying an EIP-7702 authorization cannot be handed a simulation it was not \
-          simulated with: that authorization would reach the chain without the wallet having reviewed \
-          or the grant having authorised it"
-      ));
-   }
-
    // The endpoint this send goes out through is settled before the confirmation, not after it: a lookup
    // that runs afterwards is a lookup nobody is watching, and it must never sit between an approval and
    // its broadcast. It also cannot prompt any more, so there is nothing left for it to interrupt.
