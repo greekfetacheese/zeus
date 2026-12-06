@@ -38,18 +38,11 @@ pub async fn send(
    let currency = match request.token {
       None => Currency::from(NativeCurrency::from(chain.id())),
       Some(address) => {
-         let token = erc20(&ctx, chain, request.from, address).await?;
+         let currency = Currency::from(erc20(&ctx, chain, request.from, address).await?);
 
-         // The one thing that cannot be guessed: a decimals count is the scale the amount is read in, so a
-         // request that states the wrong one would send an amount three orders of magnitude out.
-         if token.decimals != request.decimals {
-            return Err(ExecError::Invalid(format!(
-               "{address:#x} has {} decimals, not {}: the amount would be scaled wrong",
-               token.decimals, request.decimals
-            )));
-         }
+         check_decimals(&currency, request.decimals)?;
 
-         Currency::from(token)
+         currency
       }
    };
 
@@ -191,6 +184,7 @@ pub async fn shield(
       request.from,
       request.token,
       request.nft,
+      request.decimals,
    )
    .await?;
    let amount = NumericValue::format_wei(request.amount, request.decimals);
@@ -232,6 +226,7 @@ pub async fn unshield(
       request.from,
       request.token,
       request.nft,
+      request.decimals,
    )
    .await?;
    let amount = NumericValue::format_wei(request.amount, request.decimals);
@@ -277,6 +272,9 @@ pub async fn merge_notes(
 ) -> Result<TransactionRich, ExecError> {
    let chain = chain(request.chain)?;
    let currency = Currency::from(erc20(&ctx, chain, request.from, request.currency).await?);
+
+   check_decimals(&currency, request.decimals)?;
+
    let amount = NumericValue::format_wei(request.amount, request.decimals);
    let from = request.from;
 
@@ -303,12 +301,18 @@ pub fn stored_bundler_url(ctx: &ZeusCtx) -> Option<String> {
 }
 
 /// What a private call is about, in the shape the flows take.
+///
+/// `decimals` is the scale the call read its amount in. A fungible asset has to answer with the same one —
+/// the amount is already in the smallest unit by the time a builder takes it, so a scale the asset does
+/// not have moves an amount nobody asked for. An NFT is not compared: an ERC-721 moves one whatever was
+/// typed, and an ERC-1155 counts whole units of its id.
 async fn private_asset(
    ctx: &ZeusCtx,
    chain: ChainId,
    owner: Address,
    token: Address,
    nft: Option<NftMovement>,
+   decimals: u8,
 ) -> Result<RailgunAsset, ExecError> {
    let Some(nft) = nft else {
       let currency = if token.is_zero() {
@@ -316,6 +320,8 @@ async fn private_asset(
       } else {
          Currency::from(erc20(ctx, chain, owner, token).await?)
       };
+
+      check_decimals(&currency, decimals)?;
 
       return Ok(RailgunAsset::Fungible(currency));
    };
@@ -386,6 +392,24 @@ pub(crate) async fn erc20(
          "{address:#x} is not an ERC-20 on this chain: {error}"
       ))
    })
+}
+
+/// Refuse an amount whose scale is not the asset's own.
+///
+/// A call states the `decimals` its amount is read in, and the amount arrives already scaled by them, so a
+/// scale the asset does not have moves an amount nobody asked for — one digit out is three orders of
+/// magnitude. The asset's own answer is the only one that counts, and it is read here rather than at the
+/// tool because every flow that moves a fungible asset already resolves the asset itself.
+fn check_decimals(currency: &Currency, decimals: u8) -> Result<(), ExecError> {
+   if currency.decimals() != decimals {
+      return Err(ExecError::Invalid(format!(
+         "{:#x} has {} decimals, not {decimals}: the amount would be scaled wrong",
+         currency.address(),
+         currency.decimals()
+      )));
+   }
+
+   Ok(())
 }
 
 /// The pipeline's typed refusals, as the pipeline reports them, and everything else as itself.
