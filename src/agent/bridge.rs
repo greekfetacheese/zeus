@@ -94,9 +94,23 @@ pub async fn bridge(
       })?;
 
       let fees = &quote.suggested_fees;
-      let pct = U256::from_str(&fees.total_relay_fee.pct).unwrap_or_default();
+
+      let pct = U256::from_str(fees.total_relay_fee.pct.trim()).map_err(|_| {
+         ExecError::Failed(format!(
+            "the bridge's fee quote carried no readable relay fee ({:?})",
+            fees.total_relay_fee.pct
+         ))
+      })?;
+
       let scale = U256::from(10).pow(U256::from(request.decimals));
       let fee = (request.amount * pct) / scale;
+
+      if fee.is_zero() && !fees.exclusive_relayer.is_zero() {
+         return Err(ExecError::Failed(
+            "the bridge's quote names an exclusive relayer and no relay fee, so the deposit could not fill"
+               .to_owned(),
+         ));
+      }
 
       let timestamp = u32::from_str(&fees.timestamp).map_err(|_| {
          ExecError::Failed("the bridge's fee quote carried no timestamp".to_owned())
