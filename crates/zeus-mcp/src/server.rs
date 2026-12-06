@@ -13,7 +13,7 @@
 
 use crate::auth::{AuthError, Caller, SessionCredential, authenticate};
 use crate::error::ProtocolError;
-use crate::limit::RateLimiter;
+use crate::limit::{PairingGate, RateLimiter};
 use crate::now_secs;
 use crate::ops::{AgentOps, PairDecision};
 use crate::pairing::Book;
@@ -45,6 +45,25 @@ use zeus_eth::alloy_primitives::{hex, keccak256};
 
 /// The largest request body the endpoint accepts.
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
+
+/// How many pairing attempts one profile may make per window.
+///
+/// A pairing is the only route that raises a window a person has to read, so it is the one route whose
+/// budget is about the person rather than about the CPU. A bridge pairs once per run and re-presents the
+/// same secret when it is refused — a handful of calls, well inside this — while a process filling the
+/// book to drown a real request out runs out of attempts instead.
+const PAIRING_ATTEMPTS: u32 = 10;
+
+/// The window those attempts refill over.
+const PAIRING_WINDOW: Duration = Duration::from_secs(60);
+
+/// The gap between two requests that may draw a window, per profile.
+///
+/// The attempts budget is what a profile can spend in a minute; this is what stops a caller from spending
+/// them together and raising a run of windows in one breath. It is measured between *fresh* asks only, so
+/// the bridge polling a window it already opened is never held up — a poll answers about an open window
+/// rather than asking for another one.
+const PAIRING_GAP: Duration = Duration::from_secs(2);
 
 /// How many times a pairing window retries while another prompt already owns the screen.
 const BUSY_RETRIES: usize = 25;
@@ -127,6 +146,7 @@ impl ServerHandle {
          sessions: sessions.clone(),
          pairing: pairing.clone(),
          rate: RateLimiter::standard(),
+         pairing_gate: PairingGate::new(PAIRING_ATTEMPTS, PAIRING_WINDOW, PAIRING_GAP),
          stopping: stopping.clone(),
       });
 
@@ -240,6 +260,9 @@ struct Server {
    /// Requests waiting for a person to answer, and the answers already given.
    pairing: Arc<Mutex<Book>>,
    rate: RateLimiter,
+   /// The budget in front of the requests that can raise a window. `/pair` carries no credential until
+   /// a pairing approves one, so the per-credential `rate` above cannot bound it.
+   pairing_gate: PairingGate,
    stopping: Arc<AtomicBool>,
 }
 
@@ -685,6 +708,28 @@ async fn pair(body: Value, server: Arc<Server>) -> Result<Response, Rejection> {
    };
 
    if ask.fresh {
+      // Only a fresh ask raises a window, so only a fresh ask spends the budget: a harness polling a
+      // window that is already open is asking about an answer, not asking for another one. This route
+      // carries no credential to spend the per-profile budget above against, so the profile it names is
+      // what it is counted on — checked to be real just above, so a made-up id buys nothing.
+      if let Err(wait) = server.pairing_gate.check(&profile.id, Instant::now()) {
+         // Taken back out of the book: the entry the ask just created would otherwise answer "pending"
+         // forever, and the harness would wait on a window that was never drawn.
+         {
+            let mut book = server.pairing.lock().unwrap_or_else(|error| error.into_inner());
+            book.withdraw(&request.commitment);
+         }
+
+         return Ok(pair_refusal(
+            StatusCode::TOO_MANY_REQUESTS,
+            "PAIRING_TOO_FAST",
+            &format!(
+               "too many pairing requests for this profile; retry in {} ms",
+               wait.as_millis()
+            ),
+         ));
+      }
+
       let ops = server.ops.clone();
       let task = server.clone();
       let commitment = request.commitment;
@@ -742,6 +787,9 @@ async fn claim(body: Value, server: Arc<Server>) -> Result<Response, Rejection> 
       ));
    }
 
+   // Deliberately ungated: a claim is a guess at a 32-byte secret whose hash is a commitment somebody
+   // already approved, it draws no window and spawns nothing, so the attempts it can waste are a keccak
+   // each. The gate sits on `/pair`, which is the route that can raise a window a person has to read.
    let taken = {
       let mut book = server.pairing.lock().unwrap_or_else(|error| error.into_inner());
       book.take(&commitment, Instant::now())

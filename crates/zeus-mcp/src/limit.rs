@@ -70,3 +70,46 @@ impl RateLimiter {
       Err(Duration::from_secs_f64(missing / self.per_second))
    }
 }
+
+/// The budget in front of the routes that raise a window.
+///
+/// One entry per profile, holding both the attempts and the moment of the last ask, so a caller cannot
+/// spend its attempts back to back. It is deliberately not keyed by commitment: a commitment is free to
+/// mint, so a budget per commitment would bound nothing at all.
+pub struct PairingGate {
+   attempts: RateLimiter,
+   /// When each profile last spent an attempt.
+   spent_at: Mutex<HashMap<AgentProfileId, Instant>>,
+   gap: Duration,
+}
+
+impl PairingGate {
+   pub fn new(attempts: u32, window: Duration, gap: Duration) -> Self {
+      Self {
+         attempts: RateLimiter::new(attempts, window),
+         spent_at: Mutex::new(HashMap::new()),
+         gap,
+      }
+   }
+
+   /// Take one attempt from `profile`'s budget and its place in the queue, or say how long to wait.
+   ///
+   /// Both are checked before either is spent, so a refused call costs nothing: an agent told to wait has
+   /// not also burned an attempt by being told.
+   pub fn check(&self, profile: &AgentProfileId, now: Instant) -> Result<(), Duration> {
+      let mut spent_at = self.spent_at.lock().unwrap_or_else(|e| e.into_inner());
+
+      if let Some(last) = spent_at.get(profile) {
+         let since = now.saturating_duration_since(*last);
+
+         if since < self.gap {
+            return Err(self.gap - since);
+         }
+      }
+
+      self.attempts.check(profile, now)?;
+
+      spent_at.insert(profile.clone(), now);
+      Ok(())
+   }
+}

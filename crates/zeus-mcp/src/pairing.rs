@@ -170,9 +170,14 @@ impl Book {
          };
       }
 
+      // Read from the approval itself rather than from the entry: `renew` stamps the entry whenever the
+      // harness asks again, so an entry's own clock would keep being reset and outlive the yes that
+      // bought it. The approval map is the one record of when the person answered.
+      let approved = self.approval_stands(&commitment, now);
+
       if let Some(entry) = self.entries.get_mut(&commitment) {
          let standing = match entry.state {
-            State::Approved => Some(State::Approved),
+            State::Approved if approved => Some(State::Approved),
             State::Pending if now.saturating_duration_since(entry.asked_at) < PENDING_LIFETIME => {
                Some(State::Pending)
             }
@@ -207,6 +212,9 @@ impl Book {
          };
       }
 
+      // What has lapsed is dropped before room is made for what is new: an approval nobody collected is
+      // the row `make_room` would otherwise never choose, because it only evicts requests.
+      self.forget_lapsed(now);
       self.make_room();
 
       self.entries.insert(
@@ -286,12 +294,20 @@ impl Book {
    }
 
    /// Where a commitment stands, without changing anything but the expiry it reports.
+   ///
+   /// Both states age: a request nobody answered, and an approval whose yes has since lapsed. The second
+   /// is the one that has to be read here as well as in [`Self::ask`], because `take` is what hands out
+   /// the credential and it asks this function, not the book's own memory of the answer.
    pub fn state(&self, commitment: &[u8; 32], now: Instant) -> Option<State> {
       let entry = self.entries.get(commitment)?;
 
       if entry.state == State::Pending
          && now.saturating_duration_since(entry.asked_at) >= PENDING_LIFETIME
       {
+         return Some(State::Expired);
+      }
+
+      if entry.state == State::Approved && !self.approval_stands(commitment, now) {
          return Some(State::Expired);
       }
 
@@ -316,6 +332,20 @@ impl Book {
       })
    }
 
+   /// Drop a request that was never allowed to become a window.
+   ///
+   /// A fresh ask is what raises the window, and the budget in front of that is checked after the book
+   /// has created the entry (only the book knows whether this ask was fresh). A refused one is taken back
+   /// out rather than left standing: an entry nobody was asked about would answer "pending" forever, and
+   /// the harness would wait on a window that was never drawn.
+   pub fn withdraw(&mut self, commitment: &[u8; 32]) {
+      if let Some(entry) = self.entries.get(commitment)
+         && entry.state == State::Pending
+      {
+         self.entries.remove(commitment);
+      }
+   }
+
    /// Forget every request and every approval, saying whether there was anything to forget.
    ///
    /// Used where the run stops trusting its own credentials: a window that was approved before the
@@ -326,6 +356,29 @@ impl Book {
       self.entries.clear();
       self.approvals.clear();
       had
+   }
+
+   /// Drop everything that has lapsed, so the book does not carry rows nothing can use.
+   ///
+   /// A lapsed approval is not a refusal: the next ask starts a fresh request under the same commitment,
+   /// which raises the window a person answers — the same answer, given again.
+   fn forget_lapsed(&mut self, now: Instant) {
+      let approvals = &self.approvals;
+
+      self.entries.retain(|commitment, entry| match entry.state {
+         State::Approved => approvals.get(commitment).is_some_and(|approval| {
+            now.saturating_duration_since(approval.approved_at) < APPROVAL_LIFETIME
+         }),
+         State::Pending => now.saturating_duration_since(entry.asked_at) < PENDING_LIFETIME,
+         State::Denied | State::Expired => true,
+      });
+   }
+
+   /// Whether the yes a person gave for this commitment is still worth a credential.
+   fn approval_stands(&self, commitment: &[u8; 32], now: Instant) -> bool {
+      self.approvals.get(commitment).is_some_and(|approval| {
+         now.saturating_duration_since(approval.approved_at) < APPROVAL_LIFETIME
+      })
    }
 
    /// Drop the oldest unanswered request when the book is full, leaving approvals untouched.
