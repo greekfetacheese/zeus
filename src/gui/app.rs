@@ -300,6 +300,11 @@ impl ZeusApp {
    /// An autonomous action's only trace is that ring, and it reached disk only on a graceful shutdown: a
    /// crash during the very loop it exists to expose left nothing behind. The flush is skipped while the
    /// vault is locked, and a failed write waits for the next interval rather than retrying tighter.
+   ///
+   /// The write itself runs on a blocking worker: it is a redb commit behind a process-wide save lock, and
+   /// the same lock an agent's own save holds — on this thread it would stall the frame, and land exactly
+   /// while an agent is busy. The claim on the interval is taken here, before the write is handed off, so a
+   /// save that outlives its interval starts one more rather than one per frame.
    fn flush_agent_audit(&self) {
       if !self.ctx.vault_unlocked() || self.ctx.ensure_unlocked().is_err() {
          return;
@@ -323,9 +328,13 @@ impl ZeusApp {
       // every frame until the next interval.
       SHARED_GUI.write(|gui| gui.last_agent_audit_flush = Some(Instant::now()));
 
-      if let Err(e) = self.ctx.save_agent_audit() {
-         tracing::error!("Failed to save the agent audit log: {:?}", e);
-      }
+      let ctx = self.ctx.clone();
+
+      crate::runtime::rt().spawn_blocking(move || {
+         if let Err(e) = ctx.save_agent_audit() {
+            tracing::error!("Failed to save the agent audit log: {:?}", e);
+         }
+      });
    }
 
    fn toggle_window(&mut self, egui_ctx: &egui::Context) {
