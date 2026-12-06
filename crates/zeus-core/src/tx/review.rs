@@ -100,13 +100,18 @@ pub fn review(
    out.usd_in = usd_in.filter(|value| !value.is_zero());
 
    if let (Some(input), Some(output)) = (&out.usd_in, &out.usd_out) {
-      let fee_bps = promise
+      out.fee_bps = promise
          .fee()
          .zip(promise.input())
-         .and_then(|(fee, input)| share_bps(fee, &input.amount));
+         .and_then(|(fee, _)| share_bps(fee, expected));
 
-      out.fee_bps = fee_bps;
-      out.price_impact_bps = price_impact_bps(input.f64(), output.f64(), fee_bps);
+      let fee_usd = promise
+         .fee()
+         .zip(price(promise.output_currency()))
+         .map(|(fee, price_of_output)| NumericValue::value(fee.f64(), price_of_output.f64()))
+         .filter(|fee| !fee.is_zero());
+
+      out.price_impact_bps = price_impact_bps(input.f64(), output.f64(), fee_usd.as_ref());
    }
 
    out
@@ -155,15 +160,18 @@ fn shortfall_bps(
    Some(clamp_bps(shortfall))
 }
 
-/// `1 - usd_out/usd_in` in basis points, with the bridge's own cut taken off the input first.
-fn price_impact_bps(usd_in: f64, usd_out: f64, fee_bps: Option<u16>) -> Option<u16> {
+/// `1 - usd_out/(usd_in - fee)` in basis points, with the bridge's own cut taken off the spend first.
+///
+/// The fee arrives already valued, in the currency it is actually paid in, rather than as a basis-point
+/// share of the input: a cut of the destination amount is not a share of what the input leg is worth, and
+/// only the dollar figure is the same quantity on both sides.
+fn price_impact_bps(usd_in: f64, usd_out: f64, fee_usd: Option<&NumericValue>) -> Option<u16> {
    if usd_in <= 0.0 || !usd_in.is_finite() {
       return None;
    }
 
    // The fee is part of the bargain, so the denominator is what the trade actually had to spend.
-   let fee = f64::from(fee_bps.unwrap_or(0)) / 10_000.0;
-   let spend = usd_in * (1.0 - fee);
+   let spend = usd_in - fee_usd.map_or(0.0, |fee| fee.f64());
 
    if spend <= 0.0 {
       return None;
