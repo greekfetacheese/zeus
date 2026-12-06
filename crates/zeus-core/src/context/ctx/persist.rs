@@ -14,6 +14,21 @@ use anyhow::anyhow;
 use ncrypt_me::Argon2;
 use std::collections::{HashMap, HashSet};
 
+/// One writer for the two agent files, whichever thread it runs on.
+///
+/// The grant document and the audit ring are separate files with the same rule: a save reads the store
+/// inside the lock, because two saves that each read before either writes can land out of order and the
+/// older one last — a revoked credential switched back on for the profiles, and for the audit a write
+/// that rolls `meta.next` past the rows the other save was carrying, which a ring that has since
+/// dropped them can never offer again. They share the lock because the frame's flush and the shutdown's
+/// save can be asked for at the same moment; either write is short, and one lock is one thing to reason
+/// about.
+static AGENT_SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn agent_save_lock() -> std::sync::MutexGuard<'static, ()> {
+   AGENT_SAVE.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 /// `write_private` only tightens mode on the next save. Existing `0644` files
 /// from older builds stay world-readable until then — fix them at startup.
 pub(super) fn tighten_existing_secret_files() {
@@ -355,9 +370,8 @@ impl ZeusCtx {
       // saves, each reading whatever the store holds when it runs. Without the lock the one that read the
       // older store can land last and undo the newer edit — a revoked credential switched back on, which
       // is exactly the thing this file is written to prevent.
-      static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+      let _saving = agent_save_lock();
 
-      let _saving = SAVING.lock().unwrap_or_else(|poison| poison.into_inner());
       let key = self.read_vault(|vault| vault.wallet_state_key())?;
       let store = self.agent_profiles();
       store.save(&key)
@@ -397,7 +411,13 @@ impl ZeusCtx {
    /// The only writer: the app calls it on a timer while the ring is dirty and once more when it shuts
    /// down. A save writes only the rows the file lacks, so a periodic flush does not rewrite the whole log.
    /// Refuses while the log's saves are blocked, so a failed load never becomes a silent wipe.
+   ///
+   /// Serialised with the grant document's save, because the timer and the shutdown can ask for this at
+   /// the same moment: two redb handles on one file race, the loser fails to open it, and the rows it was
+   /// carrying are gone — the save that won has already rolled `meta.next` past them.
    pub fn save_agent_audit(&self) -> Result<(), anyhow::Error> {
+      let _saving = agent_save_lock();
+
       let key = self.read_vault(|vault| vault.wallet_state_key())?;
       self.agent_audit().save(&key)
    }
