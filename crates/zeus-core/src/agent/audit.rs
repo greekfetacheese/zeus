@@ -192,6 +192,13 @@ struct AgentAudit {
    /// Set by a record and cleared by a successful save, so the app can flush the ring on a timer instead
    /// of rewriting it every frame. Never persisted: it describes what this process has not written yet.
    dirty: bool,
+   /// Bumped by every record, and read either side of a save.
+   ///
+   /// A save snapshots the rows it carries and then commits them, and a record can land in between. That
+   /// row is in memory and not in the file the save just wrote, so clearing `dirty` unconditionally would
+   /// retire the one thing that would have offered it again — the timer only flushes a `dirty` ring, so
+   /// the row would reach disk only at the next record or at shutdown.
+   generation: u64,
 }
 
 impl AgentAudit {
@@ -301,6 +308,7 @@ impl AgentAuditLog {
          first_seq: meta.first + dropped as u64,
          unreadable: None,
          dirty: false,
+         generation: 0,
       }))
    }
 
@@ -347,9 +355,11 @@ impl AgentAuditLog {
          tracing::warn!("Failed to restrict {}: {e}", path.display());
       }
 
-      let (first, entries) = self.read(|audit| {
+      // The generation travels with the snapshot: a record that lands while this save is in flight is
+      // not in `entries`, so the clear below must not retire it.
+      let (first, entries, generation) = self.read(|audit| {
          let entries = audit.entries.iter().cloned().collect::<Vec<_>>();
-         (audit.first_seq, entries)
+         (audit.first_seq, entries, audit.generation)
       });
       let next = first + entries.len() as u64;
 
@@ -441,7 +451,14 @@ impl AgentAuditLog {
       }
 
       txn.commit().map_err(|e| anyhow!("agent audit commit: {e}"))?;
-      self.write(|audit| audit.dirty = false);
+
+      // Only the ring this save read is now clean. A row recorded during the write left the generation
+      // ahead of the snapshot, and the ring stays dirty so the timer offers it again.
+      self.write(|audit| {
+         if audit.generation == generation {
+            audit.dirty = false;
+         }
+      });
 
       Ok(())
    }
@@ -479,6 +496,7 @@ impl AgentAuditLog {
       self.write(|audit| {
          audit.entries.push_back(entry);
          audit.dirty = true;
+         audit.generation = audit.generation.wrapping_add(1);
          audit.trim();
       });
    }
