@@ -169,6 +169,16 @@ impl SettingsUi {
       self.import.erase();
    }
 
+   /// Write the Agents page's pending edits, without closing the window.
+   ///
+   /// A quit is a close the page never sees: every grant switch lives in its draft and only `close`
+   /// reaches the store, so quitting with Settings open used to lose them while every other store was
+   /// saved. The write itself is the page's own, through the handle rather than the frame — the sealed
+   /// file it asks for is saved on a blocking worker — so the frame is held for the length of an insert.
+   pub fn flush_agents_at_shutdown(&mut self) {
+      self.agents.flush_at_shutdown(&self.ctx);
+   }
+
    pub fn is_open(&self) -> bool {
       self.open
    }

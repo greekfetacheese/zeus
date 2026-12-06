@@ -33,26 +33,107 @@ pub fn screens() -> Vec<BinScreen> {
 
 /// Apply one patch to one of them.
 ///
-/// The copy-then-commit shape is what keeps a refused entry from leaving half a patch applied; the
-/// repaint is what makes a write an agent made show up in the window the user is looking at.
+/// The copy-then-commit shape is what keeps a refused entry from leaving half a patch applied, and it is
+/// what lets the file be written *outside* the frame lock: `SHARED_GUI` is held for the whole of a frame,
+/// so a save taken inside this guard would park the UI behind a disk write rather than behind the
+/// frame-length section a patch is worth. The sequence is therefore check, release, write, commit — and
+/// the commit installs exactly what was written, so the page and the file can never disagree.
+///
+/// What is given up for that is atomicity: a frame can run between the write and the commit, so a value
+/// the user moves inside that window is replaced by the one that was sealed. The window is one file
+/// write, and the alternative is the whole frame waiting behind it.
 pub fn apply(name: &str, patch: &Value) -> Result<Applied, SettingsError> {
-   SHARED_GUI.write(|gui| {
-      let applied = match name {
-         "appearance" => apply_appearance(&mut gui.appearance_settings, patch),
-         "bridge" => apply_bridge(&mut gui.across_bridge, patch),
-         "keyboard" => apply_keyboard(&mut gui.keymap, patch),
-         other => Err(SettingsError::refused(format!(
-            "the {other} screen is not written by the binary"
-         ))),
+   let pending = stage(name, patch)?;
+
+   let Some(pending) = pending else {
+      // A patch that names what the screen already holds changed nothing: there is nothing to write and
+      // nothing to say.
+      return Ok(Applied::none());
+   };
+
+   pending.save()?;
+
+   commit(pending)
+}
+
+/// A patch that has been validated and not yet written.
+///
+/// Every variant is a copy: the screen itself is untouched until its file has been written, so a refused
+/// or failed write leaves the app and the file agreeing that nothing happened.
+enum Pending {
+   /// The settings document, already clamped by the page's own setters, and the fields the patch set.
+   Appearance {
+      settings: AppearanceSettings,
+      changed: Vec<&'static str>,
+   },
+   /// The two fields the bridge screen may set, as the patch named them.
+   Bridge {
+      api_url: Option<String>,
+      use_api: Option<bool>,
+   },
+   /// The keymap, copied the same way, and the fields the patch set.
+   Keyboard {
+      bindings: KeyBindings,
+      changed: Vec<&'static str>,
+   },
+}
+
+impl Pending {
+   /// Write this copy's file, before anything is committed to the app.
+   fn save(&self) -> Result<(), SettingsError> {
+      let written = match self {
+         Self::Appearance { settings, .. } => settings.save(),
+         Self::Bridge { api_url, use_api } => {
+            AcrossBridge::save_agent_settings(api_url.clone(), *use_api)
+         }
+         Self::Keyboard { bindings, .. } => bindings.save(),
       };
 
-      if let Ok(applied) = &applied
-         && !applied.changed.is_empty()
-      {
+      written.map_err(|error| SettingsError::refused(error.to_string()))
+   }
+}
+
+/// Read the patch against one screen, and copy what it would change.
+///
+/// The frame is held only for this: a patch is a few hundred bytes of JSON and a handful of comparisons,
+/// which is what a frame-length guard is for. Nothing is written from here.
+fn stage(name: &str, patch: &Value) -> Result<Option<Pending>, SettingsError> {
+   SHARED_GUI.read(|gui| match name {
+      "appearance" => stage_appearance(&gui.appearance_settings, patch),
+      "bridge" => stage_bridge(&gui.across_bridge, patch),
+      "keyboard" => stage_keyboard(&gui.keymap, patch),
+      other => Err(SettingsError::refused(format!(
+         "the {other} screen is not written by the binary"
+      ))),
+   })
+}
+
+/// Put a written copy into the screen it belongs to.
+///
+/// The repaint is what makes a write an agent made show up in the window the user is looking at.
+fn commit(pending: Pending) -> Result<Applied, SettingsError> {
+   SHARED_GUI.write(|gui| {
+      let applied = match pending {
+         Pending::Appearance { settings, changed } => {
+            gui.appearance_settings = settings;
+
+            Applied { changed }
+         }
+         Pending::Bridge { api_url, use_api } => {
+            gui.across_bridge.commit_agent_settings(api_url, use_api)
+         }
+         Pending::Keyboard { bindings, changed } => {
+            gui.keymap = bindings;
+
+            Applied { changed }
+         }
+      };
+
+      if !applied.changed.is_empty() {
          gui.request_repaint();
       }
 
-      applied
+      Ok(applied)
    })
 }
 
@@ -191,10 +272,10 @@ where
    Value::deserialize(deserializer).map(Some)
 }
 
-fn apply_appearance(
-   settings: &mut AppearanceSettings,
+fn stage_appearance(
+   settings: &AppearanceSettings,
    value: &Value,
-) -> Result<Applied, SettingsError> {
+) -> Result<Option<Pending>, SettingsError> {
    let patch: AppearancePatch = serde_json::from_value(value.clone()).map_err(|error| {
       SettingsError::invalid(format!(
          "the patch is not one the appearance screen takes: {error}"
@@ -277,17 +358,17 @@ fn apply_appearance(
    }
 
    if changed.is_empty() {
-      return Ok(Applied::none());
+      return Ok(None);
    }
 
    // The same clamp the page runs on a slider, on load and before a save. It runs before the write, so
    // the value the answer names is the value the file now holds.
    next.clamp();
-   next.save().map_err(|error| SettingsError::refused(error.to_string()))?;
 
-   *settings = next;
-
-   Ok(Applied { changed })
+   Ok(Some(Pending::Appearance {
+      settings: next,
+      changed,
+   }))
 }
 
 // --- bridge -------------------------------------------------------------------------------------
@@ -353,7 +434,7 @@ struct BridgePatch {
    use_api: Option<bool>,
 }
 
-fn apply_bridge(page: &mut AcrossBridge, value: &Value) -> Result<Applied, SettingsError> {
+fn stage_bridge(page: &AcrossBridge, value: &Value) -> Result<Option<Pending>, SettingsError> {
    let patch: BridgePatch = serde_json::from_value(value.clone()).map_err(|error| {
       SettingsError::invalid(format!(
          "the patch is not one the bridge screen takes: {error}"
@@ -376,11 +457,11 @@ fn apply_bridge(page: &mut AcrossBridge, value: &Value) -> Result<Applied, Setti
 
    let use_api = patch.use_api.filter(|use_api| *use_api != page.agent_use_api());
 
-   let changed = page
-      .apply_agent_settings(api_url, use_api)
-      .map_err(|error| SettingsError::refused(error.to_string()))?;
+   if api_url.is_none() && use_api.is_none() {
+      return Ok(None);
+   }
 
-   Ok(Applied { changed })
+   Ok(Some(Pending::Bridge { api_url, use_api }))
 }
 
 // --- keyboard -----------------------------------------------------------------------------------
@@ -465,7 +546,7 @@ struct KeyboardBinding {
    chord: String,
 }
 
-fn apply_keyboard(bindings: &mut KeyBindings, value: &Value) -> Result<Applied, SettingsError> {
+fn stage_keyboard(bindings: &KeyBindings, value: &Value) -> Result<Option<Pending>, SettingsError> {
    let patch: KeyboardPatch = serde_json::from_value(value.clone()).map_err(|error| {
       SettingsError::invalid(format!(
          "the patch is not one the keyboard screen takes: {error}"
@@ -522,16 +603,13 @@ fn apply_keyboard(bindings: &mut KeyBindings, value: &Value) -> Result<Applied, 
    }
 
    if changed.is_empty() {
-      return Ok(Applied::none());
+      return Ok(None);
    }
 
-   // Written here rather than on a worker, which is what the Keyboard page already does: the file is a
-   // few hundred bytes, and a write that cannot be made has to be able to say so.
-   next.save().map_err(|error| SettingsError::refused(error.to_string()))?;
-
-   *bindings = next;
-
-   Ok(Applied { changed })
+   Ok(Some(Pending::Keyboard {
+      bindings: next,
+      changed,
+   }))
 }
 
 /// Name a field once, however many entries of it the patch carried.

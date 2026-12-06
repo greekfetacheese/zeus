@@ -248,7 +248,9 @@ fn the_risks_of_an_agent_are_one_press_away_and_said_in_full() {
       // One from each list, so a dialog that lost half of itself fails here.
       "A page cannot reach the endpoint",
       "A process running as you",
-      "The grant is the whole of it",
+      // The sentence the grant row carries, not the heading beside it: the claim is what a reader has to
+      // be able to act on, and this row's claim is its first clause.
+      "The grant is the bound",
    ] {
       assert!(
          words.iter().any(|text| text.contains(claim)),

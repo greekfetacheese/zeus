@@ -45,6 +45,14 @@ pub struct ZeusApp {
 /// lacks, so a periodic flush costs the new entries rather than the whole log.
 const AGENT_AUDIT_FLUSH: Duration = Duration::from_secs(30);
 
+/// How long a failed listener start waits before it is tried again.
+///
+/// The reconciliation runs once a frame, so a bind that keeps failing would otherwise be retried — and
+/// announced — a hundred times a second. A few seconds is long enough that a condition which clears on
+/// its own (a descriptor freed, a socket released) is picked up promptly, and short enough that a person
+/// who fixes the cause does not sit looking at a page that says nothing happened.
+const AGENT_SERVER_RETRY: Duration = Duration::from_secs(5);
+
 impl ZeusApp {
    pub fn new(cc: &CreationContext) -> Self {
       let time = std::time::Instant::now();
@@ -229,10 +237,19 @@ impl ZeusApp {
       // Claim the start under the guard, then do it on a worker: `logic` is the GUI thread, and
       // binding a listener writes the rendezvous card and opens a socket. The flag is what stops the
       // next frame from starting a second one while the first is still binding.
+      // A failure is waited out rather than retried on the next pass: the reconciliation runs every
+      // frame, and a bind that keeps failing would otherwise spawn a worker and say the same sentence
+      // a hundred times a second for as long as the cause lasts.
       let start_now = has_profile
          && !running
          && SHARED_GUI.write(|gui| {
             if gui.agent_server.is_some() || gui.agent_server_starting {
+               return false;
+            }
+
+            if let Some((at, _)) = &gui.agent_server_failure
+               && at.elapsed() < AGENT_SERVER_RETRY
+            {
                return false;
             }
 
@@ -262,14 +279,25 @@ impl ZeusApp {
                   (Some(handle), _) if still_wanted => {
                      let port = handle.port();
                      gui.agent_server = Some(handle);
+                     gui.agent_server_failure = None;
                      gui.announce(format!("Agent server listening on port {port}."));
                      None
                   }
                   (Some(handle), _) => Some(handle),
                   (None, Some(error)) => {
-                     gui.announce(format!(
-                        "Could not start the agent server: {error}"
-                     ));
+                     let sentence = format!("Could not start the agent server: {error}");
+
+                     // Said once per distinct failure: a retry that fails the same way is the same news,
+                     // and a spoken sentence per attempt is the storm this latch exists to stop.
+                     let unheard =
+                        gui.agent_server_failure.as_ref().is_none_or(|(_, said)| *said != error);
+
+                     gui.agent_server_failure = Some((Instant::now(), error));
+
+                     if unheard {
+                        gui.announce(sentence);
+                     }
+
                      None
                   }
                   (None, None) => None,
@@ -419,6 +447,13 @@ fn begin_shutdown(
    }
 
    crate::runtime::rt().spawn(async move {
+      // Before anything is sealed: the Agents page holds its grant edits in a draft until the window
+      // closes, and quitting with Settings open is a close nobody asked the page for. Every other store is
+      // written below, so the one drawer whose writes wait for a close is flushed here, while the vault and
+      // the profile key it needs are still open. The store write is in memory; the sealed file behind it
+      // is saved on a blocking worker, so this holds the frame for the length of an insert.
+      SHARED_GUI.write(|gui| gui.settings.flush_agents_at_shutdown());
+
       let zeus_ctx = SHARED_GUI.write(|gui| {
          gui.loading_window.open("Saving the vault...");
          gui.request_repaint();

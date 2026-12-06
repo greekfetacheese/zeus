@@ -168,6 +168,30 @@ impl AgentsUi {
       self.notice = None;
    }
 
+   /// Write the open agent's edits without dropping the page: the quit path, which has no close to wait
+   /// for.
+   ///
+   /// Quitting with Settings open used to lose them, because every switch lives in the draft and only a
+   /// close reached the store — and a quit is not a close the page ever sees.
+   pub fn flush_at_shutdown(&mut self, handle: &ZeusCtx) {
+      let Some(profile) = self.draft.take() else {
+         return;
+      };
+
+      if std::mem::take(&mut self.edited) {
+         self.store_at_shutdown(handle, profile);
+      }
+   }
+
+   /// Write one profile into the store, and ask for the sealed file behind it.
+   ///
+   /// The shutdown path reaches the store through the handle rather than through `ZeusContext`, because
+   /// the frame that owns it has been taken apart by the time the write runs.
+   fn store_at_shutdown(&self, handle: &ZeusCtx, profile: AgentProfile) {
+      handle.agent_profiles().insert(profile);
+      persist_profiles(handle);
+   }
+
    /// Draw the page: the endpoint's light, the list of agents, and the one agent that is open.
    pub fn show(
       &mut self,

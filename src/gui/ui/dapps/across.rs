@@ -1,6 +1,7 @@
 //! UI that allows the user to bridge assets between chains using the Across protocol (https://across.to)
 
 use crate::assets::icons::Icons;
+use crate::core::agent::settings::Applied;
 use crate::core::persisted::{PersistedFile, ensure_data_dir, file_path};
 use crate::core::types::EnsRecipientGuard;
 use crate::core::urls::ZeusUrl;
@@ -1269,36 +1270,51 @@ impl AcrossBridge {
       Settings::default().api_url
    }
 
-   /// Write the two fields the agent port may set, save them, and keep the page in step.
+   /// Seal the page's settings document, with one patch applied, to its file.
    ///
-   /// The save happens before the page's copy is replaced, so a file that cannot be written leaves both
-   /// the dialog and the agent's answer agreeing that nothing changed.
-   pub(crate) fn apply_agent_settings(
-      &mut self,
+   /// Called by the settings screen before the page is touched, so a write that cannot be made leaves the
+   /// dialog and the agent's answer agreeing that nothing changed. The document is read here rather than
+   /// handed in, because it is the page's own value — including anything the dialog is holding — that the
+   /// file has to match.
+   pub(crate) fn save_agent_settings(
       api_url: Option<String>,
       use_api: Option<bool>,
-   ) -> Result<Vec<&'static str>, anyhow::Error> {
-      let mut next = self.settings.clone();
-      let mut changed = Vec::new();
+   ) -> Result<(), anyhow::Error> {
+      let mut next = SHARED_GUI.read(|gui| gui.across_bridge.settings.clone());
 
       if let Some(url) = api_url {
          next.api_url = url;
-         changed.push("api_url");
       }
 
       if let Some(use_api) = use_api {
          next.use_api = use_api;
+      }
+
+      save_settings(next)
+   }
+
+   /// Keep the page in step with the document that was just written.
+   ///
+   /// Only the fields the patch named are taken: this is a write through the page's own setters, and the
+   /// rest of its state — a quote in flight, a notice already shown — is not the file's to replace.
+   pub(crate) fn commit_agent_settings(
+      &mut self,
+      api_url: Option<String>,
+      use_api: Option<bool>,
+   ) -> Applied {
+      let mut changed = Vec::new();
+
+      if let Some(url) = api_url {
+         self.settings.api_url = url;
+         changed.push("api_url");
+      }
+
+      if let Some(use_api) = use_api {
+         self.settings.use_api = use_api;
          changed.push("use_api");
       }
 
-      if changed.is_empty() {
-         return Ok(changed);
-      }
-
-      save_settings(next.clone())?;
-      self.settings = next;
-
-      Ok(changed)
+      Applied { changed }
    }
 }
 

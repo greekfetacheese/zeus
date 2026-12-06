@@ -171,6 +171,13 @@ pub struct GUI {
    /// `None` is the first entry's answer: the ring is written on the next frame rather than a whole
    /// interval later, and later flushes are no closer together than that.
    pub last_agent_audit_flush: Option<Instant>,
+   /// The last time the listener failed to bind, and what it said.
+   ///
+   /// The reconciliation runs every frame, so without this a failure that persists — no file descriptors,
+   /// a socket the runtime will not register — would retry on every pass and announce itself each time,
+   /// which is a repaint storm rather than a report. A failure waits [`AGENT_SERVER_RETRY`] before the next
+   /// attempt, and the sentence is said once per distinct error.
+   pub agent_server_failure: Option<(Instant, String)>,
    pub tx_history: TxHistory,
    pub data_inspection: bool,
    pub confirm_window: ConfirmWindow,
@@ -406,6 +413,7 @@ impl GUI {
          agent_server: None,
          agent_server_starting: false,
          last_agent_audit_flush: None,
+         agent_server_failure: None,
          tx_history,
          data_inspection: false,
          confirm_window,

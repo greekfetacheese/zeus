@@ -100,7 +100,26 @@ pub fn run() -> Result<(), String> {
          continue;
       }
 
-      let body: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+      // A line that is not JSON is answered, not swallowed. Reading it as a null body made every
+      // unparseable frame look like a notification, so a request that carried an id was dropped with no
+      // reply at all and the harness waited for an answer that was never coming. The id cannot be read
+      // from what did not parse, so the answer carries null — which is what JSON-RPC asks for a request
+      // whose id could not be determined.
+      let body: Value = match serde_json::from_str(line) {
+         Ok(body) => body,
+         Err(error) => {
+            let reply = parse_error_reply(&error);
+
+            stdout
+               .write_all(reply.as_bytes())
+               .and_then(|()| stdout.write_all(b"\n"))
+               .and_then(|()| stdout.flush())
+               .map_err(|error| format!("could not write stdout: {error}"))?;
+
+            continue;
+         }
+      };
+
       let id = body.get("id").filter(|id| !id.is_null()).cloned();
       let notification = id.is_none();
 
@@ -888,6 +907,19 @@ fn modern_headers(body: &Value) -> Option<(String, String, Option<String>)> {
 }
 
 /// The body the harness gets when the bridge itself could not answer.
+/// The answer a line that is not JSON gets: the parse error JSON-RPC names for it.
+fn parse_error_reply(error: &serde_json::Error) -> String {
+   json!({
+       "jsonrpc": "2.0",
+       "id": Value::Null,
+       "error": {
+           "code": -32700,
+           "message": format!("this bridge reads one JSON value per line, and the line did not parse: {error}"),
+       },
+   })
+   .to_string()
+}
+
 fn error_reply(id: Option<&Value>, message: &str) -> String {
    json!({
        "jsonrpc": "2.0",
