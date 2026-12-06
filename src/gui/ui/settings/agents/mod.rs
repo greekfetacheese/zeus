@@ -307,6 +307,10 @@ impl AgentsUi {
                      .label_align(Align::Center);
 
                if ui.add(stop).clicked() {
+                  // What the page is holding is written first, so its copy of this profile cannot land
+                  // after the brake with `enabled` still set: the draft is a whole struct, and a flush on
+                  // close would otherwise put back the switch the press just took away.
+                  self.flush(ctx, handle);
                   self.notice = Some(server::disconnect_all(ctx, handle));
                }
             });
