@@ -71,8 +71,18 @@ where
 {
    let Some(id) = arguments.get("action_id").and_then(Value::as_str) else {
       // Without an id there is nothing to recognise a retry by, and guessing one would be worse than
-      // saying so: the call runs once, and the answer says a second call is a second action.
-      let output = body.await?;
+      // saying so: the call runs once, and the answer says a second call is a second action. It still
+      // runs on its own task, because idempotency is not what keeps a transaction in flight: a request
+      // that gives up — a timeout, a restarted harness — drops this future, and a body awaited on it
+      // would be cancelled after the confirmation was answered and before the broadcast.
+      let (sender, receiver) = watch::channel(None);
+
+      tokio::spawn(async move {
+         // No receiver is not a failure: the request that asked may already have gone.
+         let _ = sender.send(Some(body.await));
+      });
+
+      let output = wait(receiver).await??;
 
       return Ok(output.stamped(json!({"id": null, "replayed": false, "idempotent": false})));
    };
