@@ -260,8 +260,12 @@ impl Bridge {
          .build()
          .map_err(|error| format!("could not build the bridge runtime: {error}"))?;
 
+      // Nothing this process sends is meant to leave the machine: the listener is on loopback, the pairing
+      // body carries the one secret that mints a credential, and every later request carries the token. A
+      // system proxy in the harness's environment would take both, and reqwest reads one by default, so
+      // this client uses none. The listener's address is never a reason to go through anything else.
       let client = runtime
-         .block_on(async { reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build() })
+         .block_on(async { reqwest::Client::builder().timeout(REQUEST_TIMEOUT).no_proxy().build() })
          .map_err(|error| format!("could not build the bridge client: {error}"))?;
 
       let (secret, commitment) = fresh_secret()?;
