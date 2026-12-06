@@ -29,6 +29,15 @@ pub async fn bridge(
    let from_chain = super::tx::chain(request.chain)?;
    let to_chain = super::tx::chain(request.dest_chain)?;
 
+   // A route the bridge has no contract on is refused here, before the fee quote: the page only ever offers
+   // a chain pair it can draw a deposit button for, and an agent naming one it cannot is asking for something
+   // that would fail at the encoding below anyway — after a network round-trip and, when the quote answers, a
+   // wrong refusal ("the bridge's fee quote did not answer") for a route that was never possible.
+   address_book::across_spoke_pool_v2(from_chain.id())
+      .map_err(|error| ExecError::Invalid(error.to_string()))?;
+   address_book::across_spoke_pool_v2(to_chain.id())
+      .map_err(|error| ExecError::Invalid(error.to_string()))?;
+
    // The page's bridge deposits the wrapped native token of the source chain, and nothing else. An
    // allowlist entry for another asset names something this flow cannot send.
    let input_token = ERC20Token::wrapped_native_token(from_chain.id());

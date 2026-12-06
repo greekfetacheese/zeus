@@ -328,6 +328,13 @@ struct SendWindows {
    /// Set once the windows have become someone else's to close: the mined notification replaces the
    /// pending one, and the spinner is reset beside it.
    handed_over: bool,
+   /// Set by the send that raised the pending notification, and by no other.
+   ///
+   /// The notification is one window shared by every send: it is opened once the user has confirmed, and
+   /// the previous one has no timer of its own. A second send that is refused before it ever reaches its
+   /// own confirmation would otherwise dismiss the notification of the send that is already broadcasting —
+   /// taking "Transaction in progress" off the screen while the transaction is on its way.
+   raised: bool,
 }
 
 impl SendWindows {
@@ -336,7 +343,10 @@ impl SendWindows {
       ui::host().open_loading(message);
       ui::host().request_repaint();
 
-      Self { handed_over: false }
+      Self {
+         handed_over: false,
+         raised: false,
+      }
    }
 
    /// Say that what is on screen is now the mined notification, which closes itself.
@@ -344,12 +354,26 @@ impl SendWindows {
       self.handed_over = true;
    }
 
-   /// Whether the windows still belong to this send when it ends.
+   /// Raise the pending notification, and take responsibility for closing it.
    ///
-   /// The whole of the guard's decision, kept apart from the host calls so it can be tested: a send that
-   /// handed over to the mined notification must not clear it, and one that ended any other way must.
+   /// A send that is refused before this point still owns the spinner it opened, and must leave a
+   /// notification it never raised exactly where it is.
+   fn raise_pending(&mut self, title: &str, kind: NotificationType) {
+      ui::host().notify_pending(title, kind);
+      self.raised = true;
+   }
+
+   /// Whether the spinner still belongs to this send when it ends.
+   ///
+   /// Kept apart from the host calls so it can be tested: a send that handed over to the mined
+   /// notification must not clear it, and one that ended any other way must.
    fn owns_windows(&self) -> bool {
       !self.handed_over
+   }
+
+   /// Whether the pending notification still belongs to this send when it ends.
+   fn owns_pending(&self) -> bool {
+      self.owns_windows() && self.raised
    }
 }
 
@@ -359,7 +383,10 @@ impl Drop for SendWindows {
          return;
       }
 
-      ui::host().dismiss_pending();
+      if self.owns_pending() {
+         ui::host().dismiss_pending();
+      }
+
       ui::host().reset_loading();
    }
 }
@@ -616,6 +643,12 @@ pub async fn confirm_tx(
    // are in hand. The gate refuses on it; the caller records it.
    let review = opts.promise.as_ref().map(|promise| review_with(&ctx, promise, analysis));
 
+   // The recipient was locked in before this call, and whoever answers may sit on it: a name past its
+   // registration can change hands in the meantime. Asked here rather than after the window because an
+   // autonomous send answers the confirmation itself, and the guard's whole point — that a name still
+   // identifies the address it was picked for — is exactly what a call with no window cannot notice.
+   ensure_recipient_name_holds(opts.ens_recipient.as_ref())?;
+
    // An agent's grant stands in for the click, here, where every broadcasting flow converges. The
    // decision reads the simulated analysis — the only honest measure of what the transaction takes out
    // of the wallet — and `None` leaves the path below exactly as it was. The profile is looked up now
@@ -736,36 +769,43 @@ pub async fn confirm_tx(
       return Err(TxRefusal::Rejected.into());
    }
 
-   // The recipient was locked in before the window opened, and the user may have sat on it: a name
-   // past its registration can change hands in the meantime. Refuse rather than broadcast on a name
-   // that no longer identifies the address.
-   if let Some(recipient) = &opts.ens_recipient {
-      let now = TimeStamp::now_as_secs().ok().map(|now| now.timestamp());
-
-      if !recipient.is_trusted(now) {
-         // The guard refuses a lapsed name and an unreadable clock alike. Say which: re-entering
-         // the recipient cannot fix a clock.
-         return Err(match now {
-            Some(_) => anyhow!(
-               "{} is past its registration, so it may no longer belong to the recipient. Re-enter \
-                the recipient and try again.",
-               recipient.name
-            ),
-            None => anyhow!(
-               "The system clock could not be read, so {} cannot be shown to still belong to the \
-                recipient. Fix the clock and try again.",
-               recipient.name
-            ),
-         });
-      }
-   }
-
    Ok(ConfirmedTx {
       priority_fee: answer.priority_fee,
       gas_limit: answer.gas_limit,
       fee_ceiling_bps: answer.fee_ceiling_bps,
       clear_display: answer.clear_display,
       review,
+   })
+}
+
+/// Refuse a named recipient whose ENS binding no longer holds, or whose clock cannot be read.
+///
+/// The recipient is picked long before the confirmation, and a `.eth` name past its registration can
+/// change hands in between — so what is checked is that the name still resolves to the address it was
+/// picked for, not that it resolved when the form was filled. The guard refuses a lapsed name and an
+/// unreadable clock alike; the sentence says which, because re-entering the recipient cannot fix a clock.
+fn ensure_recipient_name_holds(recipient: Option<&EnsRecipientGuard>) -> Result<(), anyhow::Error> {
+   let Some(recipient) = recipient else {
+      return Ok(());
+   };
+
+   let now = TimeStamp::now_as_secs().ok().map(|now| now.timestamp());
+
+   if recipient.is_trusted(now) {
+      return Ok(());
+   }
+
+   Err(match now {
+      Some(_) => anyhow!(
+         "{} is past its registration, so it may no longer belong to the recipient. Re-enter \
+          the recipient and try again.",
+         recipient.name
+      ),
+      None => anyhow!(
+         "The system clock could not be read, so {} cannot be shown to still belong to the \
+          recipient. Fix the clock and try again.",
+         recipient.name
+      ),
    })
 }
 
@@ -946,6 +986,18 @@ pub async fn send_transaction(
       ));
    }
 
+   // An EIP-7702 authorization hands a contract control of the account, and the analysis cannot carry one:
+   // the fork runs the delegation as given, so an analysis is always of a call made without it. A request
+   // that passes both was simulated as one transaction and would broadcast another — and the grant, which
+   // reads only the analysis, would never see the delegation.
+   if !authorization_list.is_empty() {
+      return Err(anyhow!(
+         "a transaction carrying an EIP-7702 authorization cannot be handed a simulation it was not \
+          simulated with: that authorization would reach the chain without the wallet having reviewed \
+          or the grant having authorised it"
+      ));
+   }
+
    // The endpoint this send goes out through is settled before the confirmation, not after it: a lookup
    // that runs afterwards is a lookup nobody is watching, and it must never sit between an approval and
    // its broadcast. It also cannot prompt any more, so there is nothing left for it to interrupt.
@@ -972,7 +1024,7 @@ pub async fn send_transaction(
 
    let notification = NotificationType::from_main_event(main_event);
 
-   ui::host().notify_pending(&main_event_name, notification);
+   windows.raise_pending(&main_event_name, notification);
 
    let priority_fee = if confirmed.priority_fee.is_zero() {
       ctx.get_priority_fee(chain.id()).unwrap_or_default()
@@ -1239,6 +1291,13 @@ mod tests {
       assert!(
          SendWindows::open("Sending your transaction…").owns_windows(),
          "a send that never handed over must clear its own windows"
+      );
+
+      // A send refused before its own confirmation reached the notification: it cleared a spinner it
+      // opened, and must not clear a notification another send raised.
+      assert!(
+         !SendWindows::open("Sending your transaction…").owns_pending(),
+         "a send that never raised the pending notification must leave it alone"
       );
 
       // A send that reached `record_and_notify` must not: the mined notification replaced the pending one

@@ -76,6 +76,9 @@ pub enum Denial {
    /// The grant wants the output priced and the app has no price for it, so nobody can say what the
    /// transaction is worth.
    PriceUnavailable { currencies: Vec<Currency> },
+   /// The flow promised an amount and the simulation measured none, so no ceiling could be applied to
+   /// what arrives — and a ceiling that cannot be applied is not a ceiling.
+   Unreviewed { currency: Currency },
 }
 
 /// What a trade lost, and the ceiling it lost past.
@@ -152,6 +155,7 @@ impl Denial {
          Self::ExecutionSlippage { .. } => "EXECUTION_SLIPPAGE",
          Self::BridgeFee { .. } => "BRIDGE_FEE",
          Self::PriceUnavailable { .. } => "PRICE_UNAVAILABLE",
+         Self::Unreviewed { .. } => "SIMULATION_UNMEASURED",
       }
    }
 }
@@ -230,6 +234,12 @@ impl fmt::Display for Denial {
                names.join(", ")
             )
          }
+         Self::Unreviewed { currency } => write!(
+            f,
+            "the simulation measured none of the {} this transaction promised, so the grant's ceiling \
+             cannot be applied to it",
+            currency.symbol()
+         ),
       }
    }
 }
@@ -457,6 +467,17 @@ fn review_denial(
    if !review.unpriced.is_empty() {
       return Some(Denial::PriceUnavailable {
          currencies: review.unpriced,
+      });
+   }
+
+   // A promise with an answer about what arrives, or no ceiling at all. The checks below read numbers the
+   // review only computes when it measured something, so a flow whose arrival nobody measured would pass
+   // every one of them by being absent from all of them — "nothing was measured" and "nothing was lost"
+   // read the same once the numbers are gone. A two-legged promise whose legs both have a price always has
+   // a review, so this refuses exactly the case above, never a trade the app could weigh.
+   if !review.arrives() {
+      return Some(Denial::Unreviewed {
+         currency: promise.output_currency().clone(),
       });
    }
 

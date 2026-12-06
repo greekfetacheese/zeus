@@ -645,7 +645,8 @@ fn denial_error(denial: &Denial, capability: &str) -> ToolError {
       | Denial::OutputShortfall { .. }
       | Denial::ExecutionSlippage { .. }
       | Denial::BridgeFee { .. }
-      | Denial::PriceUnavailable { .. } => ErrorCode::SimulationRefused,
+      | Denial::PriceUnavailable { .. }
+      | Denial::Unreviewed { .. } => ErrorCode::SimulationRefused,
    };
 
    let error = ToolError::new(code, denial.to_string());

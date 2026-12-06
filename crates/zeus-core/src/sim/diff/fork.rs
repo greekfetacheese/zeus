@@ -157,9 +157,14 @@ impl DiffProbe {
       evm: &mut Evm2<DB>,
    ) -> MeasuredDiffs {
       // A vetted flow already named every contract it can touch, so the portfolio sweep is the overhead
-      // the watch exists to remove: an exact probe reads what the watch and the logs named. A discovered
-      // one still reads the portfolio — that is the only thing that catches a token the callee moved
-      // without ever naming it.
+      // the watch exists to remove: an exact probe reads what the watch named, plus whatever the logs
+      // added. A discovered one still reads the portfolio — that is the only thing that catches a token
+      // the callee moved without ever naming it.
+      //
+      // What the watch named is read at *this* step too, and not only when the pre-state is fetched: a
+      // candidate the before side has and the after side does not is dropped by `combine_diffs`, so
+      // leaving the watch out here would fetch a token's balance and then refuse to report the row — the
+      // exact set the flow promised to watch would come back looking unchanged.
       let tokens = if self.discovers {
          let portfolio = ctx.get_portfolio(chain.id(), self.from);
 
@@ -170,7 +175,7 @@ impl DiffProbe {
          )
       } else {
          collect_token_candidates(
-            [],
+            self.tokens_pre.iter().copied(),
             self.interact_to,
             logs.iter().map(|log| log.address),
          )

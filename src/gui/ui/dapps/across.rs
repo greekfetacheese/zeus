@@ -1678,12 +1678,20 @@ pub(crate) async fn send_bridge_deposit(
             output: params.output_currency.clone(),
             expected_out: params.amount.clone(),
             // The relay fee is part of the bargain, not a loss, and the review excludes it by name.
-            fee: (params.amount.wei() > params.received.wei()).then(|| {
-               NumericValue::format_wei(
-                  params.amount.wei().saturating_sub(params.received.wei()),
-                  params.input_currency.decimals(),
-               )
-            }),
+            //
+            // It is one number in *one* currency, and that is the output's: `amount` and `received` are
+            // both read in the destination token's own units (the input leg is scaled by the input token's
+            // decimals and the output leg by the output token's), so their difference is output-denominated
+            // and must be formatted with the output token's decimals. Formatting it on the input side —
+            // which is what this did — makes the number a quantity in neither currency, and on a route whose
+            // legs have different decimals it lands either past the shortfall ceiling (a legitimate bridge
+            // refused) or past the promised amount itself (the ceiling unable to compare anything).
+            fee: params
+               .amount
+               .wei()
+               .checked_sub(params.received.wei())
+               .filter(|fee| !fee.is_zero())
+               .map(|fee| NumericValue::format_wei(fee, params.output_currency.decimals())),
          }),
          ..Default::default()
       },

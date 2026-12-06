@@ -46,6 +46,16 @@ impl SimReview {
    pub fn is_complete(&self) -> bool {
       self.price_impact_bps.is_some() || self.shortfall_bps.is_some()
    }
+
+   /// Whether the review has an answer to give about what arrives.
+   ///
+   /// Two ways to have one, and a grant's ceiling needs either: an amount the flow or the diff measured, or
+   /// a ratio the promise's own two legs already state. A promise whose legs both have a price and whose
+   /// arrival nobody measured has neither — and that is the one case a ceiling must refuse rather than pass,
+   /// because "nothing was measured" reads identically to "nothing was lost" once the numbers are gone.
+   pub fn arrives(&self) -> bool {
+      self.measured || self.is_complete()
+   }
 }
 
 /// Read a simulation against the promise.
@@ -57,17 +67,21 @@ pub fn review(
    analysis: &TransactionAnalysis,
    price: impl Fn(&Currency) -> Option<NumericValue>,
 ) -> SimReview {
-   let mut out = SimReview::default();
+   // What the review could not price is said whether or not anything was measured: a leg nobody can price
+   // is what a grant refuses on, and a promise that measured nothing must still report it rather than look
+   // like a trade whose output happened to be free.
+   let mut out = SimReview {
+      unpriced: unpriced_of(promise, &price),
+      ..SimReview::default()
+   };
+
    let output = promise.output_currency();
    let expected = promise.expected_out();
 
    // What arrived. See [`measured_out`]: the gate asks the same function, so the amount it refuses on is
    // the one this review refused on.
-   let measured = measured_out(promise, analysis);
-
-   let Some(measured) = measured else {
+   let Some(measured) = measured_out(promise, analysis) else {
       // Nothing measured: say so instead of reviewing a zero.
-      out.unpriced = unpriced_of(promise, &price);
       return out;
    };
 
@@ -94,8 +108,6 @@ pub fn review(
       out.fee_bps = fee_bps;
       out.price_impact_bps = price_impact_bps(input.f64(), output.f64(), fee_bps);
    }
-
-   out.unpriced = unpriced_of(promise, &price);
 
    out
 }
@@ -416,6 +428,27 @@ mod tests {
       assert_eq!(review.shortfall_bps, None);
       assert_eq!(review.price_impact_bps, None);
       assert!(!review.is_complete());
+      assert!(
+         !review.arrives(),
+         "a priced trade that measured nothing has no answer about what arrives, so no ceiling can be \
+          applied to it — the gate refuses on this"
+      );
+   }
+
+   /// A leg nobody prices is reported even when nothing was measured: the gate refuses an unpriced trade
+   /// first, and a promise that measured nothing must not look like one whose output happened to be free.
+   #[test]
+   fn an_unmeasured_trade_still_names_the_leg_nobody_could_price() {
+      let analysis = TransactionAnalysis::default();
+
+      let review = review(&swap(100.0, 99.5), &analysis, unpriced);
+
+      assert!(!review.measured);
+      assert_eq!(
+         review.unpriced,
+         vec![pepe(), eth()],
+         "both legs are unpriced, measured or not"
+      );
    }
 
    /// A flow that did not measure still gets a review when its diffs carry the arrival.

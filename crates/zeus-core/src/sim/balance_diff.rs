@@ -219,6 +219,10 @@ impl DiffWatch {
 
    /// Add the allowances to read, each with its kind. A token joins the balance list too: an allowance
    /// change is always reported beside the balance it belongs to.
+   ///
+   /// Adding is adding: a watch built in two steps — `exact(a).with_approvals(x).with_approvals(y)` —
+   /// watches both sets, because the second call must not be the one that silently stops reading the
+   /// first. Everything is deduplicated once, so the same candidate named twice is one read.
    #[must_use]
    pub fn with_approvals(mut self, approvals: impl IntoIterator<Item = ApprovalCandidate>) -> Self {
       let approvals: Vec<ApprovalCandidate> = approvals.into_iter().collect();
@@ -233,7 +237,7 @@ impl DiffWatch {
          }
 
          *tokens = dedup(std::mem::take(tokens));
-         *held = dedup_candidates(approvals);
+         *held = dedup_candidates(std::mem::take(held).into_iter().chain(approvals).collect());
       }
 
       self
@@ -940,5 +944,23 @@ mod tests {
             allowance(ApprovalKind::Permit2, token(0x22), token(0x33)),
          ]
       );
+   }
+
+   /// A watch built in two steps watches both sets. The second call used to *replace* what the first had
+   /// already asked for, which is the one failure a watch exists to prevent: a pair the flow named read as
+   /// though nobody had.
+   #[test]
+   fn a_second_approval_set_is_added_and_does_not_replace_the_first() {
+      let first = allowance(ApprovalKind::Permit2, token(0x22), token(0x44));
+      let second = allowance(ApprovalKind::Erc20, token(0x22), token(0x33));
+
+      let watch = DiffWatch::exact([token(0x11)]).with_approvals([first]).with_approvals([second]);
+
+      let DiffWatch::Exact { tokens, approvals } = &watch else {
+         panic!("an exact watch is exact");
+      };
+
+      assert_eq!(approvals, &vec![first, second]);
+      assert_eq!(tokens, &vec![token(0x11), token(0x22)]);
    }
 }
