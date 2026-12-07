@@ -26,14 +26,6 @@ const DIALOG_WIDTH: f32 = 560.0;
 /// lives in memory alone and dies with the run, and discovery is now open, so a same-user process can
 /// read the catalogue without a window. Both lists say that rather than the older wording.
 const PROTECTED: &[(&str, &str)] = &[
-   // The one thing a page cannot do, said before the things that are not covered: a reader who hears
-   // only the risks concludes that the web is one of them, and the endpoint refuses a browser twice over.
-   (
-      "A page cannot reach the endpoint",
-      "No request carrying an Origin is accepted, the Host header has to name this loopback endpoint, \
-       and there is no CORS header to read an answer with. A page can reach neither the tool list nor \
-       anything else — the catalogue is open to this machine's own processes, never to the web.",
-   ),
    (
       "Another OS user",
       "Zeus's data is read/write for the owner only. Another user cannot read or modify its files.",
