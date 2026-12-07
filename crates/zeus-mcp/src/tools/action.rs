@@ -99,7 +99,15 @@ where
    // send this file exists to prevent, and a window the previous re-acquire left open.
    let claim = {
       let mut actions = ACTIONS.lock().unwrap();
-      actions.retain(|_, entry| entry.started.elapsed() < KEEP);
+      // Age may retire an answer, never a running action. Evicting one still in flight would let the
+      // next retry of its id start a second action; that one is refused BUSY by the wallet lock, and
+      // the refusal removes the entry, so a later retry would find nothing and run it again.
+      actions.retain(|_, entry| {
+         let answered = entry.outcome.borrow().is_some();
+         let abandoned = entry.outcome.has_changed().is_err();
+
+         entry.started.elapsed() < KEEP || !(answered || abandoned)
+      });
 
       let stored = actions
          .get(&key)

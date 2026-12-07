@@ -774,6 +774,11 @@ pub async fn confirm_tx(
       return Err(TxRefusal::Rejected.into());
    }
 
+   // The window is the wait: a name can lapse while a person sits on it, so the check before the
+   // prompt is not the one that matters here. The autonomous path returned above, before any window,
+   // which is why it still needed the early check.
+   ensure_recipient_name_holds(opts.ens_recipient.as_ref())?;
+
    Ok(ConfirmedTx {
       priority_fee: answer.priority_fee,
       gas_limit: answer.gas_limit,

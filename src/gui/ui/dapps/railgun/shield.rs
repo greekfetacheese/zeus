@@ -2351,14 +2351,10 @@ fn bundler_host(url: &str) -> &str {
 
 fn persist_bundler_url(url: BundlerUrl) {
    let ctx = SHARED_GUI.read(|gui| gui.ctx.clone());
-   let key = match ctx.read_vault(|vault| vault.wallet_state_key()) {
-      Ok(k) => k,
-      Err(e) => {
-         error!("Error saving Bundler URL: {:?}", e);
-         return;
-      }
-   };
-   if let Err(e) = url.save(&key) {
+
+   // Through the context, so the sealed file and the copy the settings surface reads move together:
+   // writing only the file left `ctx.bundler_url` saying what it said at launch.
+   if let Err(e) = ctx.save_bundler_url(url) {
       error!("Error saving Bundler URL: {:?}", e);
    }
 }
