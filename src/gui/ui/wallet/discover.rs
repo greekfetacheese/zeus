@@ -28,7 +28,8 @@ use zeus_wallet::SecureHDWallet;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::{sync::Semaphore, task::JoinHandle};
+use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
 
 const CHILD_VALUE_TTL: Duration = Duration::from_secs(1);
 

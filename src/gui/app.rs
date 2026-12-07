@@ -1,14 +1,16 @@
 use egui::*;
 use zeus_eth::types::SUPPORTED_CHAINS;
 
-use crate::assets::{INTER_BOLD_18, icons::Icons};
+use crate::assets::INTER_BOLD_18;
+use crate::assets::icons::Icons;
 use crate::core::{WalletInfo, ZeusCtx};
 use crate::gui::SHARED_GUI;
 use crate::gui::ambient::Ambient;
 use crate::gui::tray::{self, Tray, TrayAction};
 use crate::gui::ui::{GRACE_NOTICE, LockNotices, effective_idle_secs, record_input_activity};
 use crate::server::run_server;
-use crate::utils::{TimeStamp, state::on_startup};
+use crate::utils::TimeStamp;
+use crate::utils::state::on_startup;
 use eframe::{
    CreationContext,
    egui::{self, Frame},

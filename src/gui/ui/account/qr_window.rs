@@ -9,7 +9,8 @@ use crate::gui::ui::common::{
    DeferredFocus, address_for_speech, copied_words, name_address, name_text, spoken_wallet_name,
 };
 use egui::{Id, Order, Response, RichText, Ui, vec2};
-use egui_elements::{Button, Modal, QrImage, Spinner, Theme, components::QrEncoding};
+use egui_elements::components::QrEncoding;
+use egui_elements::{Button, Modal, QrImage, Spinner, Theme};
 
 const QR_IMAGE_SIZE: u32 = 250;
 

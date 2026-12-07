@@ -5,7 +5,7 @@ use crate::core::ZeusContext;
 use eframe::egui::{RichText, Sense, Ui, Vec2};
 use std::sync::Arc;
 
-use super::name_picker;
+use super::{name_picker, usable_chain};
 
 use zeus_eth::types::ChainId;
 
@@ -26,7 +26,7 @@ impl ChainSelect {
    pub fn new(id: &'static str, default_chain: u64) -> Self {
       Self {
          id,
-         chain: ChainId::new(default_chain).unwrap(),
+         chain: usable_chain(default_chain).expect("ChainSelect::new needs a chain Zeus supports"),
          size: (200.0, 25.0).into(),
          show_icon: true,
          caption: None,

@@ -39,8 +39,9 @@ pub const SECOND_COLOUR_ALPHA: u8 = 80;
 /// single choice and derives the flags in [`AppearanceSettings::clamp`], so
 /// "only one ambient particle" is an invariant of the loaded file too, not just
 /// of the page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AmbientKind {
+   #[default]
    Snow,
    Glow,
    Lightning,
@@ -56,14 +57,6 @@ impl AmbientKind {
          Self::Glow => "Glow",
          Self::Lightning => "Lightning",
       }
-   }
-}
-
-impl Default for AmbientKind {
-   /// Snow is the calmest first impression: slow, small flakes rather than
-   /// drifting motes or a strike every few seconds.
-   fn default() -> Self {
-      Self::Snow
    }
 }
 

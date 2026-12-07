@@ -204,7 +204,9 @@ impl ShieldUi {
       Self {
          open: false,
          mode: RailgunMode::Shield,
-         currency: Currency::from(NativeCurrency::from_chain_id(1).unwrap()),
+         currency: Currency::from(
+            NativeCurrency::from_chain_id(1).expect("mainnet is a supported chain"),
+         ),
          nft: None,
          nft_amount: String::new(),
          amount_field: AmountField::new(),
@@ -1811,11 +1813,9 @@ impl ShieldUi {
    fn should_calculate_price(&self, currency: &Currency) -> bool {
       let now = Instant::now();
       let last_updated = self.last_price_update.get(&currency.address()).cloned();
-      if last_updated.is_none() {
+      let Some(last_updated) = last_updated else {
          return true;
-      }
-
-      let last_updated = last_updated.unwrap();
+      };
       let timeout = Duration::from_secs(POOL_UPDATE_TIMEOUT);
       let time_passed = now.duration_since(last_updated);
       time_passed > timeout

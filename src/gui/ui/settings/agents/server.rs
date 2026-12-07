@@ -21,8 +21,8 @@ pub fn start(ctx: &ZeusCtx) -> Result<ServerHandle, String> {
 }
 
 /// The port while the listener runs.
-pub fn running(server: &Option<ServerHandle>) -> Option<u16> {
-   match server.as_ref().map(ServerHandle::status) {
+pub fn running(server: Option<&ServerHandle>) -> Option<u16> {
+   match server.map(ServerHandle::status) {
       Some(ServerStatus::Running { port }) => Some(port),
       _ => None,
    }

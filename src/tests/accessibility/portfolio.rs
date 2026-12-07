@@ -68,12 +68,12 @@ fn the_portfolio_total_is_announced_once_per_arrival() {
 fn render_portfolio(ctx: &Context) -> Vec<(NodeId, Node)> {
    frame_nodes(ctx, Vec::new(), |ui| {
       crate::gui::SHARED_GUI.write(|gui| {
-         gui.portofolio.open();
+         gui.portfolio.open();
 
          let zeus = gui.ctx.clone();
          let theme = gui.theme.clone();
          let icons = gui.icons.clone();
-         let page = &mut gui.portofolio;
+         let page = &mut gui.portfolio;
          let selection = &mut gui.token_selection;
 
          zeus.write(|zeus| page.show(zeus, &theme, icons, selection, ui));
@@ -89,7 +89,7 @@ fn render_portfolio(ctx: &Context) -> Vec<(NodeId, Node)> {
 fn render_home_tokens(ctx: &Context, events: Vec<Event>) -> Vec<(NodeId, Node)> {
    frame_nodes(ctx, events, |ui| {
       crate::gui::SHARED_GUI.write(|gui| {
-         gui.portofolio.open();
+         gui.portfolio.open();
 
          let zeus = gui.ctx.clone();
          let theme = gui.theme.clone();
@@ -106,7 +106,7 @@ fn render_home_tokens(ctx: &Context, events: Vec<Event>) -> Vec<(NodeId, Node)> 
             );
          });
 
-         let page = &mut gui.portofolio;
+         let page = &mut gui.portfolio;
          let selection = &mut gui.token_selection;
 
          zeus.write(|zeus| page.show(zeus, &theme, icons, selection, ui));
@@ -187,7 +187,7 @@ fn the_portfolio_names_its_total_and_every_cell() {
    );
 
    assert_eq!(
-      crate::gui::SHARED_GUI.write(|gui| gui.portofolio.take_notice()).as_deref(),
+      crate::gui::SHARED_GUI.write(|gui| gui.portfolio.take_notice()).as_deref(),
       Some(total),
       "the page must hand its arrival sentence to the frame, which says it"
    );
@@ -290,12 +290,12 @@ fn a_reader_can_take_each_token_row_as_one_sentence() {
       });
 
    // The page's arrival sentence is its own; this test reads what the row's own press says.
-   crate::gui::SHARED_GUI.write(|gui| gui.portofolio.take_notice());
+   crate::gui::SHARED_GUI.write(|gui| gui.portfolio.take_notice());
 
    render_home_tokens(&ctx, vec![accesskit_action(Action::Click, speak)]);
 
    assert_eq!(
-      crate::gui::SHARED_GUI.write(|gui| gui.portofolio.take_notice()).as_deref(),
+      crate::gui::SHARED_GUI.write(|gui| gui.portfolio.take_notice()).as_deref(),
       Some(sentence),
       "pressing the row's button must say the row again, so a reader can hear it twice"
    );
@@ -312,5 +312,5 @@ fn a_reader_can_take_each_token_row_as_one_sentence() {
 
    // Leave the shared page the way a fresh opening finds it: `close()` re-arms the arrival
    // sentence, and the next test draws this same page out of this same global.
-   crate::gui::SHARED_GUI.write(|gui| gui.portofolio.close());
+   crate::gui::SHARED_GUI.write(|gui| gui.portfolio.close());
 }

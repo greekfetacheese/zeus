@@ -1,6 +1,7 @@
 //! UI that allows the user to add,edit and remove contacts.
 
-use crate::core::{ZeusContext, types::Contact};
+use crate::core::ZeusContext;
+use crate::core::types::Contact;
 use crate::gui::ui::common;
 use crate::gui::ui::{
    address_for_speech, copied_words, name_address, place_in_list, show_with_fade,

@@ -23,6 +23,8 @@
 //! the next open can fade in.
 
 use eframe::egui::{Id, Ui, emath};
+use std::fmt::Debug;
+use std::hash::Hash;
 
 /// Fade-in opacity for a panel. Close is instant (never paints while closed).
 ///
@@ -41,11 +43,7 @@ use eframe::egui::{Id, Ui, emath};
 /// });
 /// ```
 #[inline]
-pub fn panel_fade(
-   ui: &Ui,
-   id: impl core::hash::Hash + core::fmt::Debug,
-   open: bool,
-) -> Option<f32> {
+pub fn panel_fade(ui: &Ui, id: impl Hash + Debug, open: bool) -> Option<f32> {
    // Always tick the animator so close resets toward 0 without painting.
    let opacity = ui
       .ctx()
@@ -67,7 +65,7 @@ pub fn panel_fade(
 #[inline]
 pub fn show_with_fade(
    ui: &mut Ui,
-   id: impl core::hash::Hash + core::fmt::Debug,
+   id: impl Hash + Debug,
    open: bool,
    add_contents: impl FnOnce(&mut Ui),
 ) {

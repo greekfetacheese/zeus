@@ -213,12 +213,10 @@ impl SignMsgWindow {
 
                   let msg = self.msg.clone();
 
-                  if msg.is_none() {
+                  let Some(msg) = msg else {
                      ui.label("No message to sign");
                      return;
-                  }
-
-                  let msg = msg.unwrap();
+                  };
 
                   frame2.show(ui, |ui| {
                      // Who asked is the first thing after the action, and the line is drawn in the

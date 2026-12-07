@@ -102,7 +102,15 @@ fn save() {
    };
 
    let theme = SHARED_GUI.read(|gui| gui.theme.clone());
-   let theme_kind_str = serde_json::to_string(&theme.kind).unwrap();
+   let theme_kind_str = match serde_json::to_string(&theme.kind) {
+      Ok(text) => text,
+      Err(e) => {
+         SHARED_GUI.write(|gui| {
+            gui.msg_window.open(e.to_string());
+         });
+         return;
+      }
+   };
    match std::fs::write(dir, theme_kind_str) {
       Ok(_) => {}
       Err(e) => {

@@ -614,11 +614,11 @@ impl PortfolioUi {
          let rows = resolve_rows(&ctx, key);
 
          SHARED_GUI.write(|gui| {
-            if gui.portofolio.rows.key != Some(key) {
+            if gui.portfolio.rows.key != Some(key) {
                return;
             }
 
-            gui.portofolio.rows = rows;
+            gui.portfolio.rows = rows;
             gui.request_repaint();
          });
       });
@@ -994,7 +994,7 @@ impl PortfolioUi {
          }
 
          SHARED_GUI.write(|gui| {
-            gui.portofolio.show_spinner = false;
+            gui.portfolio.show_spinner = false;
          });
       });
    }
@@ -1067,7 +1067,7 @@ impl PortfolioUi {
          }
 
          SHARED_GUI.write(|gui| {
-            gui.portofolio.show_spinner = false;
+            gui.portfolio.show_spinner = false;
          });
       });
    }
@@ -1088,7 +1088,7 @@ impl PortfolioUi {
          ctx.update_private_data(chain, owner).await;
 
          SHARED_GUI.write(|gui| {
-            gui.portofolio.show_spinner = false;
+            gui.portfolio.show_spinner = false;
          });
       });
    }

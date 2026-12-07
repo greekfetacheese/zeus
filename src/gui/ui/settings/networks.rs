@@ -8,8 +8,10 @@ use crate::core::{
       MIN_RPC_RPS, Rpc,
    },
 };
+use crate::gui::SHARED_GUI;
+use crate::gui::ui::ChainSelect;
 use crate::gui::ui::common::section_heading;
-use crate::gui::{SHARED_GUI, ui::ChainSelect, ui::show_with_fade};
+use crate::gui::ui::show_with_fade;
 use crate::utils::state;
 use eframe::egui::{
    Align, CornerRadius, CursorIcon, FontId, InnerResponse, Layout, Margin, RichText, Role,
@@ -587,8 +589,10 @@ impl NetworkSettings {
       let button_visuals = theme.button_visuals();
       let text_edit_visuals = theme.text_edit_visuals();
 
-      {
-         let rpc = self.rpc_to_edit.as_mut().unwrap();
+      let (chain, url) = {
+         let Some(rpc) = self.rpc_to_edit.as_mut() else {
+            return;
+         };
 
          let text = RichText::new("MEV Protect").size(theme.typography.normal);
          let label = ui.label(text);
@@ -606,11 +610,9 @@ impl NetworkSettings {
                ctx.save_client_manager();
             });
          }
-      }
 
-      let rpc = self.rpc_to_edit.as_ref().unwrap();
-      let chain = rpc.chain_id;
-      let url = rpc.url.clone();
+         (rpc.chain_id, rpc.url.clone())
+      };
 
       ui.add_space(theme.spacing.sm);
 

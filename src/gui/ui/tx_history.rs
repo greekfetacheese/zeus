@@ -28,7 +28,8 @@ use zeus_eth::{
    types::ChainId,
    utils::NumericValue,
 };
-use zeus_railgun::{PrivateHistoryEntry, PrivateHistoryKind, caip::AssetId};
+use zeus_railgun::caip::AssetId;
+use zeus_railgun::{PrivateHistoryEntry, PrivateHistoryKind};
 
 const DEFAULT_TXS_PER_PAGE: usize = 10;
 

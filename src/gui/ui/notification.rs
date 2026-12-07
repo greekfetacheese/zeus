@@ -23,7 +23,8 @@ use zeus_eth::{
    currency::{Currency, ERC20Token, NativeCurrency},
    utils::NumericValue,
 };
-use zeus_railgun::{abi::railgun::TokenType, caip::AssetId};
+use zeus_railgun::abi::railgun::TokenType;
+use zeus_railgun::caip::AssetId;
 
 /// A known name for an address, or the truncated address when nothing knows it, with the words a
 /// screen reader gets for the same address.

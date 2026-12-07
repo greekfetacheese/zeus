@@ -45,7 +45,8 @@ pub use wallet_switch::switch_wallet;
 pub use windows::{ConfirmWindow, ConfirmWindowClaim, LoadingWindow, MsgWindow, UpdateWindow};
 
 use crate::core::ZeusContext;
-use crate::gui::{SHARED_GUI, ui::dapps::railgun::RailgunMode};
+use crate::gui::SHARED_GUI;
+use crate::gui::ui::dapps::railgun::RailgunMode;
 use crate::utils::TimeStamp;
 use egui::{Align, Layout, Response, RichText, Role, Ui, Vec2, WidgetInfo, pos2, vec2};
 use egui_elements::{Button, Chip, ChipRole, Switch, Theme, ToggleVisuals};

@@ -16,8 +16,9 @@ use egui_elements::Modal;
 use egui_elements::{
    Button, ChipRole, Frame, Label, Menu, MenuItem, SecureTextEdit, Spinner, Theme, Toast,
 };
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
-use std::{collections::HashMap, sync::Arc};
 use zeus_eth::alloy_primitives::Address;
 
 pub mod add;

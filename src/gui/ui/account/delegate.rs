@@ -5,8 +5,9 @@
 
 use crate::core::types::CredentialCheck;
 use crate::core::{AgentEnv, ZeusContext, delegate_to};
+use crate::gui::SHARED_GUI;
 use crate::gui::ui::common;
-use crate::gui::{SHARED_GUI, ui::tx::address};
+use crate::gui::ui::tx::address;
 use egui::{CursorIcon, FontId, Id, Margin, Order, RichText, Ui, vec2};
 use egui_elements::{Button, CredentialsForm, Modal, SecureTextEdit, Spinner, Theme};
 use egui_lucide::Lucide;

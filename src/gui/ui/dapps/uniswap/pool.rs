@@ -245,7 +245,7 @@ impl AddPoolForm {
                hooks,
             })
          }
-         Version::All => unreachable!(),
+         Version::All => Err("Choose a pool version".to_string()),
       }
    }
 }

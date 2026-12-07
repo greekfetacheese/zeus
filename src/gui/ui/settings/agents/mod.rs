@@ -204,7 +204,7 @@ impl AgentsUi {
       ui.spacing_mut().item_spacing = vec2(theme.spacing.xs, theme.spacing.sm);
       ui.add_space(10.0);
 
-      self.status(ctx, handle, server, theme, ui);
+      self.status(ctx, handle, server.as_ref(), theme, ui);
 
       // The risks sit next to the endpoint's light rather than at the foot of the page: they are what a
       // user is owed before a profile exists, not after one has already been granted something.
@@ -275,7 +275,7 @@ impl AgentsUi {
       &mut self,
       ctx: &mut ZeusContext,
       handle: &ZeusCtx,
-      server: &Option<ServerHandle>,
+      server: Option<&ServerHandle>,
       theme: &Theme,
       ui: &mut Ui,
    ) {

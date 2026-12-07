@@ -43,7 +43,7 @@ pub fn show(gui: &mut GUI, ctx: &mut ZeusContext, ui: &mut Ui) {
    ui.vertical(|ui| {
       ui.spacing_mut().item_spacing = vec2(0.0, nav_spacing);
 
-      let is_open = gui.portofolio.is_open();
+      let is_open = gui.portfolio.is_open();
       nav_plate(
          gui,
          ctx,
@@ -205,7 +205,7 @@ pub fn open_page(gui: &mut GUI, ctx: &mut ZeusContext, page: Page) {
    let privacy_mode = ctx.privacy_mode;
 
    match page {
-      Page::Home => gui.portofolio.open(),
+      Page::Home => gui.portfolio.open(),
       Page::Send => {
          gui.send_crypto.open();
          gui.send_crypto.default_currency(privacy_mode, ctx.chain.id());
@@ -249,7 +249,7 @@ pub fn open_page(gui: &mut GUI, ctx: &mut ZeusContext, page: Page) {
 /// Close every page body except the one `keep` is about to open.
 fn close_other_pages(gui: &mut GUI, ctx: &mut ZeusContext, keep: Page) {
    if keep != Page::Home {
-      gui.portofolio.close();
+      gui.portfolio.close();
    }
    if keep != Page::Send {
       gui.send_crypto.close();

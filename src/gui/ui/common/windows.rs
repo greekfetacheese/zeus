@@ -334,7 +334,7 @@ pub struct UpdateWindow {
    info: UpdateInfo,
    update_completed: bool,
    auto_restart_failed: bool,
-   restart_in: u64,
+   restart_at: u64,
    pub size: (f32, f32),
 }
 
@@ -349,7 +349,7 @@ impl UpdateWindow {
          info: Default::default(),
          update_completed: false,
          auto_restart_failed: false,
-         restart_in: 0,
+         restart_at: 0,
          size: (400.0, 250.0),
       }
    }
@@ -359,9 +359,9 @@ impl UpdateWindow {
       self.info = info;
    }
 
-   pub fn update_completed(&mut self, timestamp: u64) {
+   pub fn update_completed(&mut self, at: u64) {
       self.update_completed = true;
-      self.restart_in = timestamp;
+      self.restart_at = at;
    }
 
    pub fn auto_restart_failed(&mut self) {
@@ -439,7 +439,10 @@ impl UpdateWindow {
                         let info = self.info.clone();
 
                         crate::runtime::rt().spawn(async move {
-                           if info.download_url.is_none() || info.asset_name.is_none() {
+                           let (Some(download_url), Some(asset_name)) = (
+                              info.download_url.as_deref(),
+                              info.asset_name.as_deref(),
+                           ) else {
                               // The window already says it; this is the detail, with somewhere to go.
                               let version = info.version.as_deref().unwrap_or("a newer release");
                               let releases = crate::core::urls::ZeusUrl::ZeusReleases.base();
@@ -453,18 +456,13 @@ impl UpdateWindow {
                                  ));
                               });
                               return;
-                           }
+                           };
 
                            SHARED_GUI.write(|gui| {
                               gui.loading_window.open("Downloading the update…");
                            });
 
-                           match update_zeus(
-                              &info.download_url.unwrap(),
-                              &info.asset_name.unwrap(),
-                           )
-                           .await
-                           {
+                           match update_zeus(download_url, asset_name).await {
                               Ok(_) => {
                                  let now = TimeStamp::now_as_secs().unwrap_or_default().timestamp();
                                  let finish_on = now + 5;
@@ -521,7 +519,7 @@ impl UpdateWindow {
       ui.label(text);
 
       let current_unix = TimeStamp::now_as_secs().unwrap_or_default().timestamp();
-      let restart_in = self.restart_in.saturating_sub(current_unix);
+      let restart_in = self.restart_at.saturating_sub(current_unix);
 
       let text = if restart_in == 0 {
          "Restarting now...".to_owned()

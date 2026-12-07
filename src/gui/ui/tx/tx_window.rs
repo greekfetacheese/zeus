@@ -288,7 +288,6 @@ impl TxWindow {
                );
 
                let frame_size = vec2(ui.available_width() * 0.9, 45.0);
-               let tx = self.tx.as_ref().unwrap();
                let main_event = &tx.main_event;
 
                if !main_event.is_other() && tx.success {

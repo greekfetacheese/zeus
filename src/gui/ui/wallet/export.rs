@@ -5,7 +5,8 @@ use crate::core::{WalletInfo, ZeusContext};
 use crate::gui::SHARED_GUI;
 use crate::gui::ui::common::{self, spoken_wallet_name};
 use eframe::egui::{Context, Id, Order, Response, RichText, Role, Ui, WidgetInfo, vec2};
-use egui_elements::{Button, CredentialsForm, Modal, QrImage, Theme, components::QrEncoding};
+use egui_elements::components::QrEncoding;
+use egui_elements::{Button, CredentialsForm, Modal, QrImage, Theme};
 use ncrypt_me::Credentials;
 use zeus_wallet::Wallet;
 

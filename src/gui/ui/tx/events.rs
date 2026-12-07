@@ -4,7 +4,12 @@ use egui::{Align, Frame, Id, Image, Layout, Order, RichText, ScrollArea, Ui, Vec
 use egui_elements::{Label, Modal, Theme};
 
 use crate::assets::icons::Icons;
-use crate::core::{TransactionAnalysis, ZeusContext, tx::events::*};
+use crate::core::tx::events::{
+   BridgeParams, DecodedEvent, EOADelegateParams, NftApproveParams, NftTransferParams,
+   PermitParams, PrivateTransferParams, ShieldParams, SwapParams, TokenApproveParams,
+   TransferParams, UniswapPositionParams, UnshieldParams, UnwrapWETHParams, WrapETHParams,
+};
+use crate::core::{TransactionAnalysis, ZeusContext};
 use crate::gui::ui::common::{
    SpokenToken,
    address::{address_for_speech, name_address},
@@ -17,7 +22,8 @@ use zeus_eth::{
    currency::{Currency, ERC20Token, NativeCurrency},
    types::ChainId,
 };
-use zeus_railgun::{abi::railgun::TokenType, caip::AssetId};
+use zeus_railgun::abi::railgun::TokenType;
+use zeus_railgun::caip::AssetId;
 
 use std::sync::Arc;
 

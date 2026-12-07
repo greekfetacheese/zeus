@@ -23,7 +23,9 @@ use crate::gui::{
       show_with_fade,
    },
 };
-use crate::utils::{TimeStamp, estimate_tx_cost, simulate::simulate_for_analysis, write_private};
+use crate::utils::TimeStamp;
+use crate::utils::simulate::simulate_for_analysis;
+use crate::utils::{estimate_tx_cost, write_private};
 use anyhow::anyhow;
 use egui::{
    Align, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Order, RichText, Role, Ui,
@@ -34,8 +36,11 @@ use egui_elements::{
    visuals::ButtonVisuals,
 };
 use egui_lucide::Lucide;
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
-use std::{collections::HashMap, str::FromStr, sync::Arc, time::Instant};
+use std::time::Instant;
 use zeus_eth::currency::ERC20Token;
 use zeus_eth::{
    abi::protocols::across::{DepositV3Args, encode_deposit_v3},

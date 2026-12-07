@@ -7,12 +7,14 @@ use crate::core::{
    TokenApproveParams, TransactionAnalysis, TransactionRich, WalletInfo, ZeusContext, ZeusCtx,
    send_transaction, signature,
 };
+use crate::gui::SHARED_GUI;
 use crate::gui::ui::common::{
    SpokenAddress, chain_label, drawn_and_spoken, name_address, name_text, name_token,
    spoken_wallet_name, token_for_speech, usable_chain,
 };
-use crate::gui::{SHARED_GUI, ui::show_with_fade};
-use crate::utils::{TimeStamp, simulate::simulate_for_analysis};
+use crate::gui::ui::show_with_fade;
+use crate::utils::TimeStamp;
+use crate::utils::simulate::simulate_for_analysis;
 use anyhow::anyhow;
 use egui::{Align, Layout, Margin, Response, RichText, Sense, TextWrapMode, Ui, vec2};
 use egui_elements::{

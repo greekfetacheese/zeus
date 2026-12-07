@@ -14,7 +14,9 @@ use ui::settings;
 use crate::assets::icons::Icons;
 use crate::core::context::{ZeusContext, ZeusCtx};
 use crate::gui::appearance::{AppearanceSettings, load_theme_kind};
-use egui_elements::{Announcer, editor::ThemeEditor, theme::*};
+use egui_elements::Announcer;
+use egui_elements::editor::ThemeEditor;
+use egui_elements::theme::{Theme, ThemeKind};
 use lazy_static::lazy_static;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -152,7 +154,7 @@ pub struct GUI {
    pub unlock_vault_ui: UnlockVault,
    pub recover_wallet_ui: RecoverHDWallet,
    pub lock_screen: LockScreen,
-   pub portofolio: PortfolioUi,
+   pub portfolio: PortfolioUi,
    pub send_crypto: SendCryptoUi,
    pub msg_window: MsgWindow,
    pub loading_window: LoadingWindow,
@@ -405,7 +407,7 @@ impl GUI {
          unlock_vault_ui,
          recover_wallet_ui,
          lock_screen,
-         portofolio: PortfolioUi::new(),
+         portfolio: PortfolioUi::new(),
          send_crypto,
          msg_window,
          loading_window,
@@ -451,10 +453,6 @@ impl GUI {
 
    pub fn show_left_panel(&mut self, ctx: &mut ZeusContext, ui: &mut Ui) {
       ui::panels::left_panel::show(self, ctx, ui);
-   }
-
-   pub fn show_right_panel(&mut self, ui: &mut Ui) {
-      ui::panels::right_panel::show(ui, self);
    }
 
    pub fn show_central_panel(&mut self, ctx: &mut ZeusContext, ui: &mut Ui) {
@@ -738,7 +736,7 @@ impl GUI {
       if self.send_crypto.is_open() {
          return Page::Send;
       }
-      if self.portofolio.is_open() {
+      if self.portfolio.is_open() {
          return Page::Home;
       }
       if self.uniswap.is_open() {
@@ -793,10 +791,6 @@ impl GUI {
    /// The region the last region shortcut landed in.
    pub fn last_focus_region(&self) -> FocusRegion {
       self.focus_region
-   }
-
-   pub fn should_show_right_panel(&self) -> bool {
-      self.uniswap.is_open()
    }
 }
 

@@ -1,7 +1,9 @@
 use crate::core::ZeusContext;
-use crate::gui::{FocusRegion, GUI, ui::common::heading};
+use crate::gui::ui::common::heading;
+use crate::gui::{FocusRegion, GUI};
 use eframe::egui::{RichText, Stroke, Ui, vec2};
-use egui_elements::{Theme, widgets::Window};
+use egui_elements::Theme;
+use egui_elements::widgets::Window;
 
 pub fn show(gui: &mut GUI, ctx: &mut ZeusContext, ui: &mut Ui) {
    // Locked: only the lock card is shown, and nothing else is interactive.
@@ -145,11 +147,11 @@ pub fn show(gui: &mut GUI, ctx: &mut ZeusContext, ui: &mut Ui) {
    // wants said comes back here, like the portfolio's.
    let send_notice = gui.send_crypto.take_notice();
 
-   gui.portofolio.show(ctx, theme, icons.clone(), token_selection, ui);
+   gui.portfolio.show(ctx, theme, icons.clone(), token_selection, ui);
 
    // The portfolio page has no channel of its own — the frame holds the only one — so it hands its
    // one sentence back here, and it is said below rather than from inside the page.
-   let portfolio_notice = gui.portofolio.take_notice();
+   let portfolio_notice = gui.portfolio.take_notice();
 
    gui.uniswap.show(ctx, theme, icons.clone(), token_selection, ui);
 

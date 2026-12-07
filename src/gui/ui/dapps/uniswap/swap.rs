@@ -1,5 +1,7 @@
 use super::UniswapSettingsUi;
+use crate::assets::icons::Icons;
 use crate::core::ZeusContext;
+use crate::gui::SHARED_GUI;
 use crate::gui::ui::common::amount_field::{AmountField, AmountFieldParams};
 use crate::gui::ui::common::{
    blocked_announcement, blocked_reason_line, currency_for_speech, name_picker, name_text,
@@ -8,17 +10,18 @@ use crate::gui::ui::common::{
 use crate::gui::ui::dapps::uniswap::ProtocolVersion;
 use crate::gui::ui::token_selection::{InOrOut, TokenSelectionWindow};
 use crate::utils::universal_router_v2::SwapType;
-use crate::{assets::icons::Icons, gui::SHARED_GUI};
 use egui::{
    Align, Grid, Id, Layout, RichText, Role, ScrollArea, Sense, Stroke, Ui, WidgetInfo, vec2,
 };
 
 use anyhow::anyhow;
-use egui_elements::{Button, ComboBox, Label, Theme, widgets::Window};
+use egui_elements::widgets::Window;
+use egui_elements::{Button, ComboBox, Label, Theme};
 use egui_lucide::Lucide;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{collections::HashSet, time::Instant};
+use std::time::Instant;
 use zeus_eth::alloy_rpc_types::Block;
 use zeus_eth::revm::context::ContextTr;
 
@@ -180,7 +183,9 @@ impl SimulateWindow {
                   ui.label(RichText::new("Pool Info").size(theme.typography.normal));
                });
 
-               let pool = self.pool_initial.as_ref().unwrap();
+               let Some(pool) = self.pool_initial.as_ref() else {
+                  return;
+               };
 
                ScrollArea::vertical().show(ui, |ui| {
                   // Pair

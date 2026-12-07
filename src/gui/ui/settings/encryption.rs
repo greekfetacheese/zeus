@@ -2,8 +2,9 @@
 //!
 //! It only affects the vault, it has no effect on the master wallet recovery.
 
+use crate::core::ZeusContext;
+use crate::gui::SHARED_GUI;
 use crate::gui::ui::common::section_heading;
-use crate::{core::ZeusContext, gui::SHARED_GUI};
 use egui::{RichText, Ui, vec2};
 use egui_elements::{Button, Chip, ChipRole, Slider, Theme};
 use ncrypt_me::Argon2;

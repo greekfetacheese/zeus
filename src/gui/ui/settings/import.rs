@@ -1,6 +1,7 @@
 //! Settings window to import Zeus `data/` from an exported zip archive.
 
-use crate::core::{data_dir, data_import::import_data_from_zip};
+use crate::core::data_dir;
+use crate::core::data_import::import_data_from_zip;
 use crate::gui::SHARED_GUI;
 use crate::gui::appearance::AppearanceSettings;
 use crate::gui::ui::common;
@@ -252,7 +253,7 @@ impl ImportDataUi {
                   gui.settings.encryption.set_argon2(argon);
                   gui.account_panel.open();
                   gui.account_panel.set_current_wallet(master_wallet);
-                  gui.portofolio.open();
+                  gui.portfolio.open();
                   gui.shield_ui.set_bundler_url(bundler_url);
                   gui.loading_window.reset();
 
