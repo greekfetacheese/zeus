@@ -115,25 +115,6 @@ impl TxHistory {
       }
    }
 
-   /// A page already open on `rows`, with the state that keeps `show` from starting a fetch.
-   ///
-   /// The tx database a real page reads is not built in a unit test, so the public rows are seeded
-   /// directly and every other part of the page — filters, table, count, notice channel — is the
-   /// real one.
-   #[cfg(test)]
-   fn for_test(rows: Vec<PublicHistoryRow>) -> Self {
-      let mut page = Self::new();
-      page.open = true;
-      page.db_ready = true;
-      page.cached_txs = rows;
-
-      // The key `rebuild_cache` computes for the unfiltered, public list a test context has.
-      let key = page.current_cache_key(false);
-      page.cache_key = key;
-
-      page
-   }
-
    pub fn is_open(&self) -> bool {
       self.open
    }
