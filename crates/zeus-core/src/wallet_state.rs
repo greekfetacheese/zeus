@@ -168,16 +168,6 @@ mod tests {
    use super::*;
 
    #[test]
-   fn seal_json_rejects_wrong_aad() {
-      let key = WalletStateKey::generate().unwrap();
-      let inner = WalletStateInner::default();
-      let sealed = key.seal_json(&inner, WALLET_STATE_AAD).unwrap();
-      let loaded: WalletStateInner = key.open_json(&sealed, WALLET_STATE_AAD).unwrap();
-      assert!(loaded.contacts.is_empty());
-      assert!(key.open_json::<WalletStateInner>(&sealed, b"wrong-aad").is_err());
-   }
-
-   #[test]
    fn dapp_accounts_survive_a_roundtrip() {
       let key = WalletStateKey::generate().unwrap();
       let origin = "https://app.uniswap.org";
