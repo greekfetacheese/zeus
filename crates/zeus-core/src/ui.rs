@@ -90,7 +90,43 @@ pub struct SignRequest {
 pub struct ConfirmRequest {
    pub title: String,
    pub msg2: Option<String>,
+   /// A value the answer turns on, drawn apart from the prose.
+   ///
+   /// Some prompts ask a person to compare something character by character — a pairing's six words,
+   /// which are read back against a harness's own answer. In a sentence that is the one thing in the
+   /// window that has to be read rather than skimmed, and at the sentence's weight it is skimmed. The
+   /// window gives whatever arrives here its own line, monospaced and larger, and its own name in the
+   /// accessibility tree, so a screen reader says the value instead of burying it in prose.
+   pub subject: Option<ConfirmSubject>,
    pub from_dapp: bool,
+}
+
+/// A value a confirmation asks the person to compare, drawn as itself rather than as a sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmSubject {
+   /// The value, exactly as it must be compared: never reflowed, never abbreviated.
+   pub value: String,
+}
+
+/// What one loading message was opened under.
+///
+/// The spinner is a single slot shared by every flow, so "clear the spinner" is ambiguous the moment two
+/// flows can hold one at the same time: the cleanup of a flow that ended used to wipe whichever message
+/// was on screen, including one another in-flight flow had raised after it. The token [`UiHost::open_loading`]
+/// returns names the message a flow raised, and [`UiHost::close_loading`] removes that one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadingId(u64);
+
+impl LoadingId {
+   /// A token for the window's own numbering.
+   pub const fn new(id: u64) -> Self {
+      Self(id)
+   }
+
+   /// The number this token stands for, for the window that minted it.
+   pub const fn get(self) -> u64 {
+      self.0
+   }
 }
 
 /// The prompt surface `core` drives.
@@ -100,18 +136,53 @@ pub struct ConfirmRequest {
 /// release it through the matching `release_*` method and never wedge the next one.
 pub trait UiHost: Send + Sync + 'static {
    fn request_repaint(&self);
-   fn open_loading(&self, msg: &str);
+
+   /// Raise the spinner with `msg`, and hand back the token that names it.
+   fn open_loading(&self, msg: &str) -> LoadingId;
+
    fn reset_loading(&self);
+
+   /// Remove the message `id` raised, revealing the one it displaced.
+   ///
+   /// [`Self::reset_loading`] clears the window outright, which is what a flow that owns the screen
+   /// wants. A flow whose message another flow has since replaced closes its own token instead, so it
+   /// cannot take that flow's message off the screen while that flow is still working.
+   fn close_loading(&self, _id: LoadingId) {}
+
    fn open_tx_confirm(&self, req: TxConfirmRequest) -> PromptOpen;
    fn take_tx_confirm(&self) -> Option<TxConfirmAnswer>;
    fn release_tx_confirm(&self);
+
+   /// Close a transaction confirmation whose caller has stopped waiting for it.
+   ///
+   /// An agent's confirmation is bounded (see `AGENT_CONFIRM_WAIT`), so the flow can return while the
+   /// window it raised is still on screen. Releasing the claim is not enough: the prompt would keep the
+   /// single-prompt gate shut for every later action, and a Confirm click on it would record an answer
+   /// nobody is left to collect. Closing it is what makes the refusal the whole of what happened. The
+   /// claim itself stays held: the flow is still unwinding and releases it on the way out.
+   fn dismiss_tx_confirm(&self) {}
    fn open_sign(&self, req: SignRequest) -> PromptOpen;
    fn take_sign(&self) -> Option<bool>;
    fn release_sign(&self);
    fn open_confirm(&self, req: ConfirmRequest) -> PromptOpen;
    fn take_confirm(&self) -> Option<bool>;
    fn release_confirm(&self);
+
+   /// Close a confirmation whose caller has stopped waiting for it.
+   ///
+   /// An agent's wait is bounded, so the flow can return while the window it raised is still on
+   /// screen. Releasing the claim alone would leave it drawn, and an open window reads as busy
+   /// (`ConfirmWindow::is_busy`), so every later prompt would be refused until the person dismissed
+   /// one nobody was waiting on. Closing it is what makes the refusal the whole of what happened;
+   /// the claim itself stays held until the flow releases it on the way out.
+   fn dismiss_confirm(&self) {}
    fn notify_pending(&self, title: &str, kind: NotificationType);
+
+   /// Close a notification that was opened as a spinner and never replaced.
+   ///
+   /// A pending notification has no timer of its own — it is replaced by the mined one, or dismissed by
+   /// the user. A flow that fails between the two would otherwise leave a spinner on screen for good.
+   fn dismiss_pending(&self);
    fn notify_mined(
       &self,
       title: &str,
@@ -120,6 +191,18 @@ pub trait UiHost: Send + Sync + 'static {
       now_ms: u64,
       finish_ms: u64,
    );
+   /// Say one sentence out loud: the trace an action leaves when nothing asked the user first.
+   ///
+   /// It is a notice, not a prompt — there is nothing to answer — so a host with no reader attached
+   /// drops it.
+   fn announce(&self, _message: &str) {}
+
+   /// Point the Shield/Unshield page at the bundler URL that was just stored.
+   ///
+   /// The page keeps its own copy of the field — that copy is what a send reads — so a write that only
+   /// reached the sealed file would not take effect until the next launch.
+   fn set_bundler_url(&self, _url: String) {}
+
    fn lockout_and_shutdown(&self, msg: &str);
 }
 
@@ -141,6 +224,19 @@ pub fn host() -> &'static dyn UiHost {
    }
 }
 
+/// Say one sentence out loud, through whatever host is attached.
+///
+/// A granted action runs without a prompt by design, so this is the part of its trace a user who is not
+/// watching the screen can still receive.
+pub fn announce(message: &str) {
+   host().announce(message);
+}
+
+/// Point the page that sends unshields at the URL that was just stored.
+pub fn set_bundler_url(url: String) {
+   host().set_bundler_url(url);
+}
+
 /// The host used when `main` never installed one: no prompt can be answered, so
 /// raising one reports [`PromptOpen::Unavailable`] instead of waiting forever.
 struct NoUi;
@@ -148,7 +244,9 @@ struct NoUi;
 impl UiHost for NoUi {
    fn request_repaint(&self) {}
 
-   fn open_loading(&self, _msg: &str) {}
+   fn open_loading(&self, _msg: &str) -> LoadingId {
+      LoadingId::new(0)
+   }
 
    fn reset_loading(&self) {}
 
@@ -183,6 +281,7 @@ impl UiHost for NoUi {
    fn release_confirm(&self) {}
 
    fn notify_pending(&self, _title: &str, _kind: NotificationType) {}
+   fn dismiss_pending(&self) {}
 
    fn notify_mined(
       &self,

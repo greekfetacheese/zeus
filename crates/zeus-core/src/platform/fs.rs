@@ -5,6 +5,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Write `contents` to `path`, readable/writable only by the current owner.
 ///
@@ -133,9 +134,21 @@ pub fn write_private_from_reader(path: &Path, mut reader: impl Read) -> Result<(
    }
 }
 
+/// A temporary name unique to this write.
+///
+/// Two writers replacing the same path must not share a temporary: one rename would take the other's
+/// file, and the loser would fail with "no such file". The sequence is process-local and only has to
+/// make the name distinct among this process's writers.
 fn tmp_path(path: &Path) -> PathBuf {
+   static NEXT: AtomicU64 = AtomicU64::new(0);
+
+   let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
    let mut tmp = path.as_os_str().to_os_string();
-   tmp.push(".tmp");
+   tmp.push(format!(
+      ".{}.{}.tmp",
+      std::process::id(),
+      sequence
+   ));
    PathBuf::from(tmp)
 }
 
@@ -374,6 +387,40 @@ mod tests {
          use std::os::unix::fs::PermissionsExt;
          let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
          assert_eq!(mode, 0o700);
+      }
+   }
+
+   #[test]
+   fn concurrent_atomic_writes_do_not_share_a_temporary() {
+      let dir = tempfile::tempdir().unwrap();
+      let path = dir.path().join("wallet_state.data");
+      let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+      let mut threads = Vec::new();
+
+      for byte in 0..8u8 {
+         let path = path.clone();
+         let barrier = barrier.clone();
+
+         threads.push(std::thread::spawn(move || {
+            barrier.wait();
+
+            write_private_atomic(&path, &[byte; 4096])
+         }));
+      }
+
+      for thread in threads {
+         thread.join().unwrap().expect("a concurrent write");
+      }
+
+      assert_eq!(fs::read(&path).unwrap().len(), 4096);
+
+      for entry in fs::read_dir(dir.path()).unwrap() {
+         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+
+         assert!(
+            !name.ends_with(".tmp"),
+            "a temporary was left behind: {name}"
+         );
       }
    }
 

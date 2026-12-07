@@ -8,7 +8,7 @@ use super::state::{
 };
 use crate::ZeusCtx;
 use crate::sim::approval_diff::{ApprovalCandidate, ApprovalDiff, collect_approval_candidates};
-use crate::sim::balance_diff::{BalanceDiff, collect_token_candidates};
+use crate::sim::balance_diff::{BalanceDiff, DiffWatch, collect_token_candidates};
 use anyhow::anyhow;
 use std::sync::Arc;
 use std::time::Instant;
@@ -34,12 +34,17 @@ pub struct DiffProbe {
    interact_to: Address,
    call_data: Bytes,
    tokens_pre: Vec<Address>,
+   /// The allowance pairs the caller named, kept whole: the kind a candidate carries is part of its
+   /// identity, so the measure step needs the candidates themselves and not the split pairs.
+   candidates_pre: Vec<ApprovalCandidate>,
    erc20_pre: Vec<(Address, Address)>,
    permit2_pre: Vec<(Address, Address)>,
    nft_pre: NftRequest,
    known_erc20: Vec<(Address, Address)>,
    known_permit2: Vec<(Address, Address)>,
    permit2: Option<Address>,
+   /// Whether the caller vetted the callee. An exact probe never sweeps the portfolio, at either step.
+   discovers: bool,
    before_handle: Option<tokio::task::JoinHandle<BeforeState>>,
    semaphore: Arc<Semaphore>,
 }
@@ -53,28 +58,51 @@ impl DiffProbe {
       from: Address,
       interact_to: Address,
       call_data: Bytes,
+      watch: &DiffWatch,
    ) -> Self {
       let (known_erc20, known_permit2) = known_approvals(&ctx, chain.id(), from);
       let permit2 = address_book::permit2_contract(chain.id()).ok();
       let concurrency = ctx.get_client_manager().concurrency();
       let semaphore = Arc::new(Semaphore::new(concurrency));
 
-      let portfolio = ctx.get_portfolio(chain.id(), from);
+      let (tokens_pre, candidates_pre): (Vec<Address>, Vec<ApprovalCandidate>) = match watch {
+         // A vetted callee: the flow listed every contract it can move, so that list is the whole pre-state.
+         DiffWatch::Exact { tokens, approvals } => {
+            let tokens = collect_watched(tokens, interact_to);
+            let candidates = watched_allowances(approvals);
 
-      let tokens_pre = collect_token_candidates(
-         portfolio.tokens().iter().map(|t| t.address),
-         interact_to,
-         std::iter::empty(),
-      );
+            (tokens, candidates)
+         }
+         // Nobody vetted the callee: the portfolio sweep is what catches a token moved by code the call did
+         // not name. A pair the watch names is read beside it — the sweep answers what it can find, not
+         // what the caller already knows.
+         DiffWatch::Discovered { approvals: watched } => {
+            let portfolio = ctx.get_portfolio(chain.id(), from);
 
-      let candidates_pre = collect_approval_candidates(
-         from,
-         interact_to,
-         &call_data,
-         &[],
-         known_erc20.clone(),
-         known_permit2.clone(),
-      );
+            let tokens = collect_token_candidates(
+               portfolio.tokens().iter().map(|t| t.address),
+               interact_to,
+               std::iter::empty(),
+            );
+
+            let mut candidates = collect_approval_candidates(
+               from,
+               interact_to,
+               &call_data,
+               &[],
+               known_erc20.clone(),
+               known_permit2.clone(),
+            );
+
+            for candidate in watched {
+               if !candidates.contains(candidate) {
+                  candidates.push(*candidate);
+               }
+            }
+
+            (tokens, candidates)
+         }
+      };
 
       let (erc20_pre, permit2_pre) = split_approval_pairs(&candidates_pre);
 
@@ -117,12 +145,14 @@ impl DiffProbe {
          interact_to,
          call_data,
          tokens_pre,
+         candidates_pre,
          erc20_pre,
          permit2_pre,
          nft_pre,
          known_erc20,
          known_permit2,
          permit2,
+         discovers: watch.discovers(),
          before_handle,
          semaphore,
       }
@@ -137,22 +167,48 @@ impl DiffProbe {
       logs: &[Log],
       evm: &mut Evm2<DB>,
    ) -> MeasuredDiffs {
-      let portfolio = ctx.get_portfolio(chain.id(), self.from);
+      // A vetted flow already named every contract it can touch, so the portfolio sweep is the overhead
+      // the watch exists to remove: an exact probe reads what the watch named, plus whatever the logs
+      // added. A discovered one still reads the portfolio — that is the only thing that catches a token
+      // the callee moved without ever naming it.
+      //
+      // What the watch named is read at *this* step too, and not only when the pre-state is fetched: a
+      // candidate the before side has and the after side does not is dropped by `combine_diffs`, so
+      // leaving the watch out here would fetch a token's balance and then refuse to report the row — the
+      // exact set the flow promised to watch would come back looking unchanged.
+      let tokens = if self.discovers {
+         let portfolio = ctx.get_portfolio(chain.id(), self.from);
 
-      let tokens = collect_token_candidates(
-         portfolio.tokens().iter().map(|t| t.address),
-         self.interact_to,
-         logs.iter().map(|log| log.address),
-      );
+         collect_token_candidates(
+            portfolio.tokens().iter().map(|t| t.address),
+            self.interact_to,
+            logs.iter().map(|log| log.address),
+         )
+      } else {
+         collect_token_candidates(
+            self.tokens_pre.iter().copied(),
+            self.interact_to,
+            logs.iter().map(|log| log.address),
+         )
+      };
 
-      let candidates = collect_approval_candidates(
+      // Seeded from the watch for the reason the tokens above are: a pair the before side read and the
+      // after side never measured is dropped by `combine_diffs`, so an allowance the watch named would
+      // come back looking unchanged whether it changed or not.
+      let mut candidates = self.candidates_pre.clone();
+
+      for cand in collect_approval_candidates(
          self.from,
          self.interact_to,
          &self.call_data,
          logs,
          self.known_erc20,
          self.known_permit2,
-      );
+      ) {
+         if !candidates.contains(&cand) {
+            candidates.push(cand);
+         }
+      }
 
       let nft = NftRequest::collect(
          &ctx,
@@ -214,6 +270,35 @@ impl DiffProbe {
          extras_handle,
       }
    }
+}
+
+/// The contracts an exact watch names, plus the call target the logs will add anyway.
+///
+/// The target is kept so a flow that swaps through a token the caller did not list still sees its row: the
+/// log addresses are folded in at measure time regardless of the watch.
+fn collect_watched(tokens: &[Address], interact_to: Address) -> Vec<Address> {
+   let mut out: Vec<Address> = tokens.iter().copied().filter(|token| !token.is_zero()).collect();
+
+   if !interact_to.is_zero() && !out.contains(&interact_to) {
+      out.push(interact_to);
+   }
+
+   out
+}
+
+/// The allowance candidates an exact watch names, as written.
+///
+/// The kind is the caller's to state and never inferred here: where an allowance lives is a property of
+/// the flow, not of the spender. A swap's `approve` writes the token's own `allowance` for Permit2 as
+/// the spender, while the router's spending right is an entry in the permit registry — so reading
+/// "spender == Permit2 means the registry" mixes the two up in both directions, and the pair a flow
+/// named then returns "unchanged" from a contract that never held the number.
+fn watched_allowances(approvals: &[ApprovalCandidate]) -> Vec<ApprovalCandidate> {
+   approvals
+      .iter()
+      .filter(|cand| !cand.token.is_zero() && !cand.spender.is_zero())
+      .copied()
+      .collect()
 }
 
 /// A [`DiffProbe`] measured against a finished simulation.

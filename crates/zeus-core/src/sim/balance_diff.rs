@@ -3,6 +3,7 @@
 //! Log `Transfer` values are untrusted (eg. a Fake Airdrop). Amounts here
 //! come from native account balance and ERC-20 `balanceOf`.
 
+use super::approval_diff::ApprovalCandidate;
 use serde::{Deserialize, Serialize};
 use zeus_eth::{
    abi::{erc721, erc1155},
@@ -179,6 +180,126 @@ pub fn token_change(
    BalanceChange::from_wei(Currency::from(token), price, before, after)
 }
 
+/// Which contracts a diff probe reads.
+///
+/// The default, `DiffWatch::Discovered`, is what every path has always done: the signer's whole
+/// portfolio plus whatever the call and its logs name. That is the safe shape for a callee nobody
+/// vetted — a malicious token's `transfer` runs arbitrary code and can move a token the call never
+/// mentions, and only the portfolio sweep sees it. It can still name allowances, which are read beside
+/// the sweep: naming one is never a reason to stop discovering the rest.
+///
+/// `DiffWatch::Exact` is for the flows whose movement is known before the fork runs: Zeus builds the
+/// calldata itself, to a router or protocol it names, and every contract the move can touch is one the
+/// flow can list. The pre-state fetch reads exactly what the watch names, so it overlaps the fork; the
+/// simulation's own logs are still folded in afterwards, so a hop through a token the flow did not list
+/// still gets its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffWatch {
+   /// The portfolio, the call target and every log address, plus any allowance named here.
+   Discovered {
+      /// Allowances read in addition to the ones the sweep discovers. Empty for a plain sweep.
+      approvals: Vec<ApprovalCandidate>,
+   },
+   /// Only these contracts: each one is probed for the signer's balance, and each allowance for its value.
+   Exact {
+      tokens: Vec<Address>,
+      /// The allowances to read, each with the kind of allowance it is — see `watched_allowances` for
+      /// why the kind has to travel with the pair instead of being inferred from the spender.
+      approvals: Vec<ApprovalCandidate>,
+   },
+}
+
+impl Default for DiffWatch {
+   fn default() -> Self {
+      Self::Discovered {
+         approvals: Vec::new(),
+      }
+   }
+}
+
+impl DiffWatch {
+   /// The contracts the watch names, for a flow that knows them before it builds its calldata.
+   pub fn exact(tokens: impl IntoIterator<Item = Address>) -> Self {
+      let tokens = tokens.into_iter().filter(|token| !token.is_zero()).collect();
+
+      Self::Exact {
+         tokens: dedup(tokens),
+         approvals: Vec::new(),
+      }
+   }
+
+   /// Add the allowances to read, each with its kind. On an exact watch a token joins the balance list
+   /// too: an allowance change is always reported beside the balance it belongs to. On a discovered one
+   /// the sweep already reads the balances, so only the pairs are added.
+   ///
+   /// Adding is adding: a watch built in two steps — `exact(a).with_approvals(x).with_approvals(y)` —
+   /// watches both sets, because the second call must not be the one that silently stops reading the
+   /// first. That holds for a discovered watch too, which used to drop the pairs it was handed. Everything
+   /// is deduplicated once, so the same candidate named twice is one read.
+   #[must_use]
+   pub fn with_approvals(mut self, approvals: impl IntoIterator<Item = ApprovalCandidate>) -> Self {
+      let approvals: Vec<ApprovalCandidate> = approvals.into_iter().collect();
+
+      match &mut self {
+         Self::Discovered { approvals: held } => merge_candidates(held, approvals),
+         Self::Exact {
+            tokens,
+            approvals: held,
+         } => {
+            for candidate in &approvals {
+               tokens.push(candidate.token);
+            }
+
+            *tokens = dedup(std::mem::take(tokens));
+            merge_candidates(held, approvals);
+         }
+      }
+
+      self
+   }
+
+   /// Whether the probe should look for addresses it was not told about.
+   pub fn discovers(&self) -> bool {
+      matches!(self, Self::Discovered { .. })
+   }
+}
+
+/// Add one set of allowance candidates to another, keeping their first occurrences.
+fn merge_candidates(held: &mut Vec<ApprovalCandidate>, more: Vec<ApprovalCandidate>) {
+   if more.is_empty() {
+      return;
+   }
+
+   let mut all = std::mem::take(held);
+   all.extend(more);
+   *held = dedup_candidates(all);
+}
+
+/// The same addresses in order, first occurrence kept.
+fn dedup(addresses: Vec<Address>) -> Vec<Address> {
+   let mut out = Vec::with_capacity(addresses.len());
+
+   for address in addresses {
+      if !out.contains(&address) {
+         out.push(address);
+      }
+   }
+
+   out
+}
+
+fn dedup_candidates(candidates: Vec<ApprovalCandidate>) -> Vec<ApprovalCandidate> {
+   let mut out = Vec::with_capacity(candidates.len());
+
+   for candidate in candidates {
+      if !out.contains(&candidate) {
+         out.push(candidate);
+      }
+   }
+
+   out
+}
+
 /// Token contracts to `balanceOf` for the signer.
 ///
 /// Portfolio holdings catch silent drains. `interact_to` and log addresses
@@ -307,6 +428,7 @@ fn push_nft_candidate(out: &mut Vec<NftCandidate>, candidate: NftCandidate) {
 #[cfg(test)]
 mod tests {
    use super::*;
+   use crate::sim::approval_diff::ApprovalKind;
    use zeus_eth::{
       abi::{erc721::IERC721, erc1155::IERC1155},
       alloy_primitives::address,
@@ -761,5 +883,115 @@ mod tests {
          collect_nft_balance_candidates(owner(), &[log], []).is_empty(),
          "a three-topic Transfer is not an ERC-721 one"
       );
+   }
+
+   fn token(byte: u8) -> Address {
+      Address::repeat_byte(byte)
+   }
+
+   /// The refactor's whole safety property: a request that does not name a watch keeps the sweep every
+   /// existing path has always done.
+   #[test]
+   fn the_default_watch_is_the_portfolio_sweep() {
+      assert_eq!(
+         DiffWatch::default(),
+         DiffWatch::Discovered {
+            approvals: Vec::new()
+         }
+      );
+      assert!(DiffWatch::default().discovers());
+   }
+
+   #[test]
+   fn an_exact_watch_names_only_what_it_was_given() {
+      let watch = DiffWatch::exact([token(0x11), token(0x22), token(0x11)]);
+
+      let DiffWatch::Exact { tokens, approvals } = &watch else {
+         panic!("an exact watch is exact");
+      };
+
+      // Deduplicated, order kept, and nothing discovered behind it.
+      assert_eq!(tokens, &vec![token(0x11), token(0x22)]);
+      assert!(approvals.is_empty());
+      assert!(!watch.discovers());
+   }
+
+   /// The native currency is the zero address, so a flow that lists it must not spend a probe on it.
+   #[test]
+   fn the_zero_address_is_not_probed() {
+      let watch = DiffWatch::exact([Address::ZERO, token(0x11)]);
+
+      let DiffWatch::Exact { tokens, .. } = &watch else {
+         panic!("an exact watch is exact");
+      };
+
+      assert_eq!(tokens, &vec![token(0x11)]);
+   }
+
+   fn allowance(kind: ApprovalKind, token: Address, spender: Address) -> ApprovalCandidate {
+      ApprovalCandidate {
+         kind,
+         token,
+         spender,
+      }
+   }
+
+   #[test]
+   fn an_allowance_brings_its_token_into_the_balance_list() {
+      let watch = DiffWatch::exact([token(0x11)]).with_approvals([
+         allowance(ApprovalKind::Erc20, token(0x22), token(0x33)),
+         allowance(ApprovalKind::Erc20, token(0x22), token(0x33)),
+      ]);
+
+      let DiffWatch::Exact { tokens, approvals } = &watch else {
+         panic!("an exact watch is exact");
+      };
+
+      // The allowance's token joins the balances, so its row can be read; the pair is not duplicated.
+      assert_eq!(tokens, &vec![token(0x11), token(0x22)]);
+      assert_eq!(
+         approvals,
+         &vec![allowance(ApprovalKind::Erc20, token(0x22), token(0x33))]
+      );
+   }
+
+   /// The kind is what decides which contract an allowance is read from, so it travels with the pair
+   /// and is not collapsed by the dedup: the same token and spender read two ways are two rows.
+   #[test]
+   fn the_same_pair_read_two_ways_is_two_allowances() {
+      let watch = DiffWatch::exact([]).with_approvals([
+         allowance(ApprovalKind::Erc20, token(0x22), token(0x33)),
+         allowance(ApprovalKind::Permit2, token(0x22), token(0x33)),
+      ]);
+
+      let DiffWatch::Exact { approvals, .. } = &watch else {
+         panic!("an exact watch is exact");
+      };
+
+      assert_eq!(
+         approvals,
+         &vec![
+            allowance(ApprovalKind::Erc20, token(0x22), token(0x33)),
+            allowance(ApprovalKind::Permit2, token(0x22), token(0x33)),
+         ]
+      );
+   }
+
+   /// A watch built in two steps watches both sets. The second call used to *replace* what the first had
+   /// already asked for, which is the one failure a watch exists to prevent: a pair the flow named read as
+   /// though nobody had.
+   #[test]
+   fn a_second_approval_set_is_added_and_does_not_replace_the_first() {
+      let first = allowance(ApprovalKind::Permit2, token(0x22), token(0x44));
+      let second = allowance(ApprovalKind::Erc20, token(0x22), token(0x33));
+
+      let watch = DiffWatch::exact([token(0x11)]).with_approvals([first]).with_approvals([second]);
+
+      let DiffWatch::Exact { tokens, approvals } = &watch else {
+         panic!("an exact watch is exact");
+      };
+
+      assert_eq!(approvals, &vec![first, second]);
+      assert_eq!(tokens, &vec![token(0x11), token(0x22)]);
    }
 }

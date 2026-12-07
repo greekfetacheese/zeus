@@ -8,7 +8,7 @@
 use crate::core::tx::TransactionRich;
 use crate::core::tx::notification::NotificationType;
 use crate::core::ui::{
-   ConfirmRequest, PromptOpen, SignRequest, TxConfirmAnswer, TxConfirmRequest, UiHost,
+   ConfirmRequest, LoadingId, PromptOpen, SignRequest, TxConfirmAnswer, TxConfirmRequest, UiHost,
 };
 use crate::gui::SHARED_GUI;
 use crate::gui::ui::common::windows::authorising_prompt_busy;
@@ -20,12 +20,22 @@ impl UiHost for GuiHost {
       SHARED_GUI.request_repaint();
    }
 
-   fn open_loading(&self, msg: &str) {
-      SHARED_GUI.write(|gui| gui.loading_window.open(msg));
+   fn open_loading(&self, msg: &str) -> LoadingId {
+      SHARED_GUI.write(|gui| LoadingId::new(gui.loading_window.open(msg)))
    }
 
    fn reset_loading(&self) {
       SHARED_GUI.write(|gui| gui.loading_window.reset());
+   }
+
+   fn close_loading(&self, id: LoadingId) {
+      SHARED_GUI.write(|gui| {
+         gui.loading_window.close(id.get());
+         // The message that shows in its place is a change the frame has not drawn yet, and the flow
+         // that got here may be the last thing to wake the app. The reset this replaces never asked
+         // for a repaint because nothing new appeared when it cleared the window; revealing does.
+         gui.request_repaint();
+      });
    }
 
    fn open_tx_confirm(&self, req: TxConfirmRequest) -> PromptOpen {
@@ -70,6 +80,13 @@ impl UiHost for GuiHost {
       SHARED_GUI.write(|gui| gui.tx_confirmation_window.release());
    }
 
+   fn dismiss_tx_confirm(&self) {
+      SHARED_GUI.write(|gui| {
+         gui.tx_confirmation_window.dismiss();
+         gui.request_repaint();
+      });
+   }
+
    fn open_sign(&self, req: SignRequest) -> PromptOpen {
       SHARED_GUI.write(|gui| {
          if authorising_prompt_busy(gui) {
@@ -108,10 +125,18 @@ impl UiHost for GuiHost {
             return PromptOpen::Busy;
          }
 
+         if let Some(subject) = req.subject {
+            gui.confirm_window.set_subject(subject.value);
+         }
+
          if let Some(msg2) = req.msg2 {
             gui.confirm_window.set_msg2(msg2);
          }
-         gui.request_repaint();
+
+         // Raised from a worker, so the window can be behind the harness the person is typing in — and
+         // hidden in the tray besides. The other two authorising prompts raise the window for the same
+         // reason; this one used to be the only one that could appear without it.
+         gui.bring_to_front();
          PromptOpen::Opened
       })
    }
@@ -124,9 +149,23 @@ impl UiHost for GuiHost {
       SHARED_GUI.write(|gui| gui.confirm_window.release());
    }
 
+   fn dismiss_confirm(&self) {
+      SHARED_GUI.write(|gui| {
+         gui.confirm_window.close();
+         gui.request_repaint();
+      });
+   }
+
    fn notify_pending(&self, title: &str, kind: NotificationType) {
       SHARED_GUI.write(|gui| {
          gui.notification.open_with_spinner(title.to_string(), kind);
+         gui.request_repaint();
+      });
+   }
+
+   fn dismiss_pending(&self) {
+      SHARED_GUI.write(|gui| {
+         gui.notification.reset();
          gui.request_repaint();
       });
    }
@@ -147,6 +186,19 @@ impl UiHost for GuiHost {
             kind,
             Some(tx),
          );
+         gui.request_repaint();
+      });
+   }
+
+   fn announce(&self, message: &str) {
+      // Queued, not written to the frame's slot: this is called from an agent's own task, and two
+      // actions can finish between two frames. The queue wakes the window for each sentence it adds.
+      SHARED_GUI.write(|gui| gui.announce_from_host(message));
+   }
+
+   fn set_bundler_url(&self, url: String) {
+      SHARED_GUI.write(|gui| {
+         gui.shield_ui.set_bundler_url(url);
          gui.request_repaint();
       });
    }

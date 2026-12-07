@@ -1,18 +1,23 @@
 //! Settings window: category nav + inlined pages.
 
 use crate::assets::icons::Icons;
-use crate::core::ZeusContext;
+use crate::core::{ZeusContext, ZeusCtx};
+use crate::gui::Page;
 use crate::gui::appearance::AppearanceSettings;
 use crate::gui::ui::{
    common::{heading, privacy_mode_switch},
    shortcuts::KeyBindings,
    show_with_fade,
 };
-use egui::{Key, Response, RichText, Role, ScrollArea, Shadow, Stroke, Ui, WidgetInfo, vec2};
+use egui::{
+   CentralPanel, Frame, Id, Key, Margin, Panel, Response, RichText, Role, ScrollArea, Shadow,
+   Stroke, Ui, WidgetInfo, Window, vec2,
+};
 use egui_elements::{Fill, Frame as Frame2, Label, Theme};
 use egui_lucide::Lucide;
 use std::sync::Arc;
 
+pub mod agents;
 pub mod appearance;
 pub mod autolock;
 pub mod change_credentials;
@@ -26,6 +31,7 @@ pub mod networks;
 pub mod railgun;
 pub mod theme;
 
+pub use agents::AgentsUi;
 pub use appearance::AppearanceSettingsUi;
 pub use autolock::AutoLockSettings;
 pub use change_credentials::ChangeCredentialsUi;
@@ -39,6 +45,12 @@ pub use networks::NetworkSettings;
 pub use railgun::RailgunSettings;
 pub use theme::ThemeSettings;
 
+/// What the window's frame insets a page by, on the sides the frame keeps.
+const PAGE_INSET: i8 = 16;
+
+/// The page's own air inside the scroll area.
+const PAGE_PAD: i8 = 15;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPage {
    General,
@@ -48,6 +60,7 @@ pub enum SettingsPage {
    Security,
    Contacts,
    Railgun,
+   Agents,
    Data,
 }
 
@@ -62,6 +75,7 @@ impl SettingsPage {
          Self::Security => "Security",
          Self::Contacts => "Contacts",
          Self::Railgun => "Railgun",
+         Self::Agents => "Agents",
          Self::Data => "Data",
       }
    }
@@ -87,6 +101,12 @@ pub struct SettingsUi {
    focus_page: bool,
    /// The words a page asked the app to say, drained right after the window is drawn.
    notice: Option<String>,
+   /// The page a page inside the window asked for — the Activity view's link to the history — for
+   /// the app to open, because a page cannot move the window it is drawn in.
+   page_request: Option<Page>,
+   /// The context the pages that start background work need.
+   ctx: ZeusCtx,
+   agents: AgentsUi,
    general: GeneralSettings,
    appearance: AppearanceSettingsUi,
    keyboard: KeyboardSettings,
@@ -102,7 +122,14 @@ pub struct SettingsUi {
 }
 
 impl SettingsUi {
-   pub fn new(ctx: &mut ZeusContext, appearance: &mut AppearanceSettings) -> Self {
+   pub fn new(handle: &ZeusCtx, appearance: &mut AppearanceSettings) -> Self {
+      let (general, railgun) = handle.write(|ctx| {
+         (
+            GeneralSettings::new(ctx),
+            RailgunSettings::new(ctx),
+         )
+      });
+
       Self {
          open: false,
          focus_return: false,
@@ -112,7 +139,10 @@ impl SettingsUi {
          focus_nav: false,
          focus_page: false,
          notice: None,
-         general: GeneralSettings::new(ctx),
+         page_request: None,
+         ctx: handle.clone(),
+         agents: AgentsUi::new(),
+         general,
          appearance: AppearanceSettingsUi::new(appearance),
          keyboard: KeyboardSettings::new(),
          encryption: EncryptionSettings::new(),
@@ -123,7 +153,7 @@ impl SettingsUi {
          change_credentials_ui: ChangeCredentialsUi::new(),
          export: ExportDataUi::new(),
          import: ImportDataUi::new(),
-         railgun: RailgunSettings::new(ctx),
+         railgun,
       }
    }
 
@@ -137,6 +167,16 @@ impl SettingsUi {
    pub fn erase(&mut self) {
       self.change_credentials_ui.erase();
       self.import.erase();
+   }
+
+   /// Write the Agents page's pending edits, without closing the window.
+   ///
+   /// A quit is a close the page never sees: every grant switch lives in its draft and only `close`
+   /// reaches the store, so quitting with Settings open used to lose them while every other store was
+   /// saved. The write itself is the page's own, through the handle rather than the frame — the sealed
+   /// file it asks for is saved on a blocking worker — so the frame is held for the length of an insert.
+   pub fn flush_agents_at_shutdown(&mut self) {
+      self.agents.flush_at_shutdown(&self.ctx);
    }
 
    pub fn is_open(&self) -> bool {
@@ -160,11 +200,16 @@ impl SettingsUi {
       }
    }
 
-   pub fn close(&mut self) {
+   /// Close the window.
+   ///
+   /// The Agents page keeps its edits in a draft while the window is open, so closing is when they
+   /// reach the store — once, and only if something changed.
+   pub fn close(&mut self, ctx: &mut ZeusContext) {
       if self.open {
          self.promote_network_notice();
          self.promote_contacts_notice();
          self.promote_keyboard_notice();
+         self.promote_agents_notice();
       }
       self.open = false;
       self.change_credentials_ui.reset();
@@ -173,6 +218,8 @@ impl SettingsUi {
       // again the next time Settings opens — e.g. after an auto-lock/unlock.
       self.import.erase();
       self.contacts_ui.reset_page();
+      // The Agents page holds its edits until the window closes, so this is its one write.
+      self.agents.close(ctx, &self.ctx);
       self.keyboard.reset();
       self.network.reset_view();
       // Reopening lands on the open page's heading again, even though the page itself did not change.
@@ -191,6 +238,11 @@ impl SettingsUi {
    /// The words this frame should say, drained by the app right after the window is drawn.
    pub fn take_notice(&mut self) -> Option<String> {
       self.notice.take()
+   }
+
+   /// The page a page inside the window asked for, drained by the app that can open it.
+   pub fn take_page(&mut self) -> Option<Page> {
+      self.page_request.take()
    }
 
    /// Whether the Keyboard page is recording a chord.
@@ -227,6 +279,19 @@ impl SettingsUi {
    fn promote_keyboard_notice(&mut self) {
       if let Some(text) = self.keyboard.take_notice() {
          self.notice = Some(text);
+      }
+   }
+
+   /// Hand a notice the Agents page raised up to the window, where the app drains it.
+   fn promote_agents_notice(&mut self) {
+      if let Some(text) = self.agents.take_notice() {
+         self.notice = Some(text);
+      }
+
+      // The Activity view links to the history page, which the window draws over: the request goes
+      // up to the app, which closes the window and opens the page in the same frame.
+      if let Some(page) = self.agents.take_page() {
+         self.page_request = Some(page);
       }
    }
 
@@ -280,12 +345,13 @@ impl SettingsUi {
       theme: &Theme,
       appearance: &mut AppearanceSettings,
       keymap: &mut KeyBindings,
+      server: &mut Option<zeus_mcp::ServerHandle>,
       ui: &mut Ui,
    ) {
       if ctx.locked {
          // A locked wallet must not leave Settings usable.
          if self.open {
-            self.close();
+            self.close(ctx);
          }
          return;
       }
@@ -299,19 +365,19 @@ impl SettingsUi {
 
       // Left on the default `Order`: the ambient particle pass paints on `Order::Foreground`
       // over the whole app, so its particles fall over this window as over every other surface.
-      egui::Window::new("Settings")
-         .id(egui::Id::unique("zeus_settings_window"))
+      Window::new("Settings")
+         .id(Id::unique("zeus_settings_window"))
          .collapsible(false)
          .resizable(true)
          .default_size([1120.0, 720.0])
          .open(&mut open)
          .show(ui.ctx(), |ui| {
-            self.paint(ctx, icons, theme, appearance, keymap, ui);
+            self.paint(ctx, icons, theme, appearance, keymap, server, ui);
             escaped = escape_closes_window(ui);
          });
 
       if !open || escaped {
-         self.close();
+         self.close(ctx);
          self.focus_return = true;
       }
    }
@@ -323,6 +389,7 @@ impl SettingsUi {
       theme: &Theme,
       appearance: &mut AppearanceSettings,
       keymap: &mut KeyBindings,
+      server: &mut Option<zeus_mcp::ServerHandle>,
       ui: &mut Ui,
    ) {
       // Tab belongs to this window while it is up. Without a modal layer egui hands the keyboard to
@@ -332,7 +399,7 @@ impl SettingsUi {
       // shortcut sheet — still takes the keyboard, and the layer is gone the frame the window is.
       ui.ctx().memory_mut(|memory| memory.set_modal_layer(ui.layer_id()));
 
-      self.show_shell(ctx, icons, theme, appearance, keymap, ui);
+      self.show_shell(ctx, icons, theme, appearance, keymap, server, ui);
    }
 
    fn show_shell(
@@ -342,6 +409,7 @@ impl SettingsUi {
       theme: &Theme,
       appearance: &mut AppearanceSettings,
       keymap: &mut KeyBindings,
+      server: &mut Option<zeus_mcp::ServerHandle>,
       ui: &mut Ui,
    ) {
       // The page a reader is not offered cannot stay in front: its plate is gone from the nav, so
@@ -352,15 +420,15 @@ impl SettingsUi {
 
       let focus_nav = std::mem::take(&mut self.focus_nav);
       let nav_bg = theme.frame1.fill;
-      let selected_plate = egui::Panel::left("settings_nav")
+      let selected_plate = Panel::left("settings_nav")
          .min_size(180.0)
          .max_size(180.0)
          .resizable(false)
          .show_separator_line(false)
-         .frame(egui::Frame::new().fill(nav_bg).inner_margin(8.0))
+         .frame(Frame::new().fill(nav_bg).inner_margin(8.0))
          .show(ui, |ui| {
-            // The seven plates are one page switcher: named here so a reader knows what they
-            // belong to before it walks them.
+            // The plates are one page switcher: named here so a reader knows what they belong
+            // to before it walks them.
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                node.set_role(Role::TabList);
                node.set_label("Settings pages");
@@ -370,8 +438,15 @@ impl SettingsUi {
          })
          .inner;
 
-      egui::CentralPanel::default()
-         .frame(egui::Frame::new().fill(theme.colors.bg).inner_margin(16.0))
+      CentralPanel::default()
+         .frame(
+            Frame::new().fill(theme.colors.bg).inner_margin(Margin {
+               left: PAGE_INSET,
+               right: 0,
+               top: PAGE_INSET,
+               bottom: PAGE_INSET,
+            }),
+         )
          .show(ui, |ui| {
             // The page's first node, and never inside the scroll area, so it neither moves nor
             // scrolls away. A page change moves the focus here, and that focus move is what makes a
@@ -395,102 +470,119 @@ impl SettingsUi {
                page_heading.request_focus();
             }
 
-            ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-               egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
-                  ui.set_width(ui.available_width());
-                  let page = self.page;
+            ScrollArea::vertical()
+               .content_margin(Margin {
+                  left: PAGE_PAD,
+                  right: PAGE_PAD + PAGE_INSET,
+                  top: PAGE_PAD,
+                  bottom: PAGE_PAD,
+               })
+               .auto_shrink([false; 2])
+               .show(ui, |ui| {
+                  egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
+                     ui.set_width(ui.available_width());
+                     let page = self.page;
 
-                  show_with_fade(
-                     ui,
-                     "settings_general_ui_fade",
-                     page == SettingsPage::General,
-                     |ui| {
-                        self.general.show(ctx, theme, self.reader_attached, ui);
-                     },
-                  );
+                     show_with_fade(
+                        ui,
+                        "settings_general_ui_fade",
+                        page == SettingsPage::General,
+                        |ui| {
+                           self.general.show(ctx, theme, self.reader_attached, ui);
+                        },
+                     );
 
-                  show_with_fade(
-                     ui,
-                     "settings_appearance_ui_fade",
-                     page == SettingsPage::Appearance,
-                     |ui| {
-                        self.theme.show(theme, ui);
-                        ui.add_space(theme.spacing.xl);
-                        ui.separator();
-                        ui.add_space(theme.spacing.xl);
-                        self.appearance.show(appearance, theme, ui);
-                     },
-                  );
+                     show_with_fade(
+                        ui,
+                        "settings_appearance_ui_fade",
+                        page == SettingsPage::Appearance,
+                        |ui| {
+                           self.theme.show(theme, ui);
+                           ui.add_space(theme.spacing.xl);
+                           ui.separator();
+                           ui.add_space(theme.spacing.xl);
+                           self.appearance.show(appearance, theme, ui);
+                        },
+                     );
 
-                  show_with_fade(
-                     ui,
-                     "settings_keyboard_ui_fade",
-                     page == SettingsPage::Keyboard,
-                     |ui| {
-                        ui.add_space(10.0);
-                        self.keyboard.show(keymap, theme, ui);
-                     },
-                  );
+                     show_with_fade(
+                        ui,
+                        "settings_keyboard_ui_fade",
+                        page == SettingsPage::Keyboard,
+                        |ui| {
+                           ui.add_space(10.0);
+                           self.keyboard.show(keymap, theme, ui);
+                        },
+                     );
 
-                  show_with_fade(
-                     ui,
-                     "settings_networks_ui_fade",
-                     page == SettingsPage::Networks,
-                     |ui| {
-                        self.network.show(ctx, theme, icons.clone(), ui);
-                     },
-                  );
+                     show_with_fade(
+                        ui,
+                        "settings_networks_ui_fade",
+                        page == SettingsPage::Networks,
+                        |ui| {
+                           self.network.show(ctx, theme, icons.clone(), ui);
+                        },
+                     );
 
-                  show_with_fade(
-                     ui,
-                     "settings_security_ui_fade",
-                     page == SettingsPage::Security,
-                     |ui| {
-                        ui.add_space(10.0);
-                        self.autolock.show(ctx, theme, ui);
-                        ui.add_space(24.0);
-                        ui.separator();
-                        ui.add_space(16.0);
-                        self.change_credentials_ui.show(theme, ui);
-                        ui.add_space(24.0);
-                        ui.separator();
-                        ui.add_space(16.0);
-                        self.encryption.show(theme, ui);
-                     },
-                  );
+                     show_with_fade(
+                        ui,
+                        "settings_security_ui_fade",
+                        page == SettingsPage::Security,
+                        |ui| {
+                           ui.add_space(10.0);
+                           self.autolock.show(ctx, theme, ui);
+                           ui.add_space(24.0);
+                           ui.separator();
+                           ui.add_space(16.0);
+                           self.change_credentials_ui.show(theme, ui);
+                           ui.add_space(24.0);
+                           ui.separator();
+                           ui.add_space(16.0);
+                           self.encryption.show(theme, ui);
+                        },
+                     );
 
-                  show_with_fade(
-                     ui,
-                     "settings_contacts_ui_fade",
-                     page == SettingsPage::Contacts,
-                     |ui| {
-                        self.contacts_ui.show_page(ctx, theme, ui);
-                     },
-                  );
+                     show_with_fade(
+                        ui,
+                        "settings_contacts_ui_fade",
+                        page == SettingsPage::Contacts,
+                        |ui| {
+                           self.contacts_ui.show_page(ctx, theme, ui);
+                        },
+                     );
 
-                  show_with_fade(
-                     ui,
-                     "settings_railgun_ui_fade",
-                     page == SettingsPage::Railgun,
-                     |ui| {
-                        self.railgun.show(ctx, theme, icons.clone(), ui);
-                     },
-                  );
+                     show_with_fade(
+                        ui,
+                        "settings_railgun_ui_fade",
+                        page == SettingsPage::Railgun,
+                        |ui| {
+                           self.railgun.show(ctx, theme, icons.clone(), ui);
+                        },
+                     );
 
-                  show_with_fade(
-                     ui,
-                     "settings_data_ui_fade",
-                     page == SettingsPage::Data,
-                     |ui| {
-                        self.export.show(theme, ui);
-                        ui.add_space(24.0);
-                        ui.separator();
-                        ui.add_space(16.0);
-                        self.import.show_page(theme, ui);
-                     },
-                  );
+                     show_with_fade(
+                        ui,
+                        "settings_data_ui_fade",
+                        page == SettingsPage::Data,
+                        |ui| {
+                           self.export.show(theme, ui);
+                           ui.add_space(24.0);
+                           ui.separator();
+                           ui.add_space(16.0);
+                           self.import.show_page(theme, ui);
+                        },
+                     );
+
+                     show_with_fade(
+                        ui,
+                        "settings_agents_ui_fade",
+                        page == SettingsPage::Agents,
+                        |ui| {
+                           self.agents.show(ctx, &self.ctx, server, theme, ui);
+                        },
+                     );
+                  });
                });
-            });
          });
 
       // Tab at the end of a page has nothing under it to move to: egui drops the keyboard for that
@@ -515,6 +607,7 @@ impl SettingsUi {
       self.promote_network_notice();
       self.promote_contacts_notice();
       self.promote_keyboard_notice();
+      self.promote_agents_notice();
    }
 
    /// Draw the page switcher and return the plate of the page in front.
@@ -560,6 +653,10 @@ impl SettingsUi {
          (
             SettingsPage::Railgun,
             Lucide::Shield.size(20.0).color(icon_color).image(),
+         ),
+         (
+            SettingsPage::Agents,
+            Lucide::Bot.size(20.0).color(icon_color).image(),
          ),
          (
             SettingsPage::Data,

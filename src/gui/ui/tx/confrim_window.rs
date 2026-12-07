@@ -12,7 +12,7 @@ use crate::assets::icons::Icons;
 use crate::core::clear_signing::{self, ClearDisplay};
 use crate::core::tx::{FeeTiers, PriorityTier};
 use crate::core::ui::TxConfirmAnswer;
-use crate::core::{DecodedEvent, TransactionAnalysis, ZeusContext, ZeusCtx};
+use crate::core::{DecodedEvent, TransactionAnalysis, ZeusContext, ZeusCtx, default_gas_limit};
 use crate::gui::SHARED_GUI;
 use crate::gui::appearance::AppearanceSettings;
 use crate::gui::ui::common::windows::PromptGate;
@@ -173,6 +173,19 @@ impl TxConfirmationWindow {
       *self = Self::new();
    }
 
+   /// Close a prompt whose caller has stopped waiting for it, leaving its claim alone.
+   ///
+   /// Unlike `[Self::reset]`, this keeps the generation monotonic and the gate held: the flow that
+   /// raised the prompt is still unwinding and drops its claim a moment later, so a prompt raised in
+   /// that gap must not be left unclaimed — and an in-flight preparation started for this one must
+   /// not match the next prompt's generation.
+   pub(crate) fn dismiss(&mut self) {
+      // The prompt is closed, so the answer it recorded nobody is left to collect must not wait for
+      // whoever raises the next one to clear it.
+      self.confirmed_or_rejected = None;
+      self.close();
+   }
+
    pub fn close(&mut self) {
       self.open = false;
       // Invalidate an in-flight preparation (`open_inner`): its write-back is guarded on
@@ -287,7 +300,7 @@ impl TxConfirmationWindow {
          let native = NativeCurrency::from(chain.id());
          let main_event = tx.infer_main_event(ctx.clone(), chain.id());
          let gas_used = tx.gas_used;
-         let gas_limit = gas_used * 15 / 10;
+         let gas_limit = default_gas_limit(gas_used);
 
          let clear_display = if prebuilt_display.is_some() {
             prebuilt_display
@@ -1087,7 +1100,7 @@ impl TxConfirmationWindow {
    ) -> Self {
       let chain = handle.chain();
       let gas_used = analysis.gas_used;
-      let gas_limit = gas_used * 15 / 10;
+      let gas_limit = default_gas_limit(gas_used);
 
       let mut window = TxConfirmationWindow::new();
       window.chain = chain;
@@ -1527,7 +1540,7 @@ mod height_budget {
    ) -> TxConfirmationWindow {
       let chain = handle.chain();
       let gas_used = analysis.gas_used;
-      let gas_limit = gas_used * 15 / 10;
+      let gas_limit = default_gas_limit(gas_used);
 
       let mut window = TxConfirmationWindow::new();
       window.chain = chain;

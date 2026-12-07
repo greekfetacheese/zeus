@@ -15,7 +15,9 @@ use eframe::egui::{Align2, Color32, RichText, Ui, Vec2, vec2};
 use egui::{Order, Role, WidgetInfo};
 use std::time::{Duration, Instant};
 
-use egui_elements::{Button, Lightning, LightningSettings, Modal, ParticleLayer, Spinner, Theme};
+use egui_elements::{
+   Button, Label, Lightning, LightningSettings, Modal, ParticleLayer, Spinner, Theme,
+};
 
 /// The single-prompt gate shared by the authorising windows.
 ///
@@ -58,6 +60,11 @@ pub struct ConfirmWindow {
    pub confirm: Option<bool>,
    pub msg: String,
    pub msg2: Option<String>,
+   /// A value the answer turns on, drawn apart from the prose: its own line, monospaced, larger.
+   ///
+   /// The window stays general — most prompts are two sentences and two buttons — and this is the one
+   /// optional shape for the prompts whose answer is a comparison rather than an approval.
+   pub subject: Option<String>,
    /// When the prompt became visible. `None` skips the Confirm delay (in-app Zeus prompts).
    opened_at: Option<Instant>,
    pub size: (f32, f32),
@@ -71,6 +78,7 @@ impl ConfirmWindow {
          confirm: None,
          msg: String::new(),
          msg2: None,
+         subject: None,
          opened_at: None,
          size: (450.0, 250.0),
       }
@@ -103,6 +111,7 @@ impl ConfirmWindow {
       self.open = true;
       self.msg = msg.into();
       self.msg2 = None;
+      self.subject = None;
       // Previous Confirm/Reject must not auto-approve the next prompt
       // (connect and switch share this window).
       self.confirm = None;
@@ -116,6 +125,11 @@ impl ConfirmWindow {
 
    pub fn set_msg2(&mut self, msg: impl Into<String>) {
       self.msg2 = Some(msg.into());
+   }
+
+   /// Name the value the answer turns on, for the prompts that ask for a comparison.
+   pub fn set_subject(&mut self, subject: impl Into<String>) {
+      self.subject = Some(subject.into());
    }
 
    /// True while a confirmation is in flight: a flow holds the window's gate
@@ -200,6 +214,18 @@ impl ConfirmWindow {
                ui.spacing_mut().item_spacing.y = theme.spacing.md;
                ui.spacing_mut().item_spacing.x = theme.spacing.xl;
                ui.spacing_mut().button_padding = theme.button_padding;
+
+               if let Some(subject) = &self.subject {
+                  let text = RichText::new(subject)
+                     .monospace()
+                     .size(theme.typography.large)
+                     .color(theme.colors.warning);
+
+                  let response = ui.add(Label::text(text).wrap());
+                  response.widget_info(|| WidgetInfo::labeled(Role::Label, true, subject));
+
+                  ui.add_space(theme.spacing.sm);
+               }
 
                if let Some(msg) = &self.msg2 {
                   ui.label(RichText::new(msg).size(theme.typography.large));
@@ -514,7 +540,22 @@ pub struct LoadingWindow {
    notice: Option<String>,
    pub size: (f32, f32),
    pub anchor: (Align2, Vec2),
+   /// The messages flows are still holding, oldest first, with the token each was opened under.
+   ///
+   /// The window draws one message — the one raised last — so this is not a stack of what a reader sees:
+   /// it is what lets a flow that ends remove its own message and let the one it displaced show again,
+   /// instead of clearing whatever happens to be on screen.
+   held: Vec<(u64, String)>,
+   /// The token the next message is opened under. Monotonic, so a token is never reused in one run.
+   held_next: u64,
 }
+
+/// How many held messages the window remembers.
+///
+/// A flow that raises a message per step would otherwise grow the list for as long as it runs. Four covers
+/// the deepest chain the app builds today (a page's own sentence, then a send's), and the oldest is dropped
+/// rather than the newest: what a reader can still be shown again is the more recent step, not the first.
+const HELD_MESSAGES: usize = 4;
 
 /// Dedicated id for the loading window's strike.
 ///
@@ -548,6 +589,8 @@ impl LoadingWindow {
          notice: None,
          size: (200.0, 100.0),
          anchor: (Align2::CENTER_CENTER, vec2(0.0, 0.0)),
+         held: Vec::new(),
+         held_next: 0,
       }
    }
 
@@ -560,20 +603,63 @@ impl LoadingWindow {
       self.notice.take()
    }
 
-   pub fn open(&mut self, msg: impl Into<String>) {
+   /// Raise the window with `msg`, and hand back the token that names this message.
+   pub fn open(&mut self, msg: impl Into<String>) -> u64 {
       let msg = msg.into();
 
-      // The window says a message when the wait starts or its sentence changes. A second open
-      // carrying the sentence already on the window is the same wait continuing, and saying it
-      // again would interrupt the reader with a phase that has not moved on.
+      self.raise(&msg);
+
+      self.held_next = self.held_next.wrapping_add(1);
+      let id = self.held_next;
+
+      self.held.push((id, msg));
+
+      if self.held.len() > HELD_MESSAGES {
+         self.held.remove(0);
+      }
+
+      id
+   }
+
+   /// Remove one flow's message, and show the one it displaced.
+   ///
+   /// A token this window never handed out, or one already removed, is a no-op: that message is not
+   /// here, so there is nothing of it to take off the screen.
+   pub fn close(&mut self, id: u64) {
+      let Some(index) = self.held.iter().position(|(held, _)| *held == id) else {
+         return;
+      };
+
+      let was_top = index + 1 == self.held.len();
+      self.held.remove(index);
+
+      if !was_top {
+         return;
+      }
+
+      match self.held.last() {
+         Some((_, msg)) => {
+            let msg = msg.clone();
+            self.raise(&msg);
+         }
+         None => self.reset(),
+      }
+   }
+
+   /// Put `msg` on the window, saying it only when it is new to the reader.
+   ///
+   /// The window says a message when the wait starts or its sentence changes. A second open carrying
+   /// the sentence already on the window is the same wait continuing, and saying it again would
+   /// interrupt the reader with a phase that has not moved on.
+   fn raise(&mut self, msg: &str) {
       if !self.open || self.msg != msg {
          // The window cannot announce from inside its own draw — the frame holds the only channel —
          // so the message waits here for the pass that says it.
-         self.notice = Some(msg.clone());
+         self.notice = Some(msg.to_owned());
       }
 
       self.open = true;
-      self.msg = msg;
+      self.msg = msg.to_owned();
    }
 
    /// Change the message drawn while the window is up, without raising it for announcement.
@@ -590,6 +676,9 @@ impl LoadingWindow {
       self.size = (200.0, 100.0);
       // A message the work finished before it was drawn is not said after it finished.
       self.notice = None;
+      // The window is gone, so no flow holds a message on it any more: a token closed after this finds
+      // nothing to remove rather than resetting a window a later flow has raised again.
+      self.held.clear();
    }
 
    pub fn new_size(&mut self, size: (f32, f32)) {

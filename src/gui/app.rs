@@ -16,7 +16,7 @@ use eframe::{
 use egui_elements::{ChipRole, Toast};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct ZeusApp {
    pub style_has_been_set: bool,
@@ -37,6 +37,21 @@ pub struct ZeusApp {
    /// True while the root window is hidden in the tray.
    hidden_to_tray: bool,
 }
+
+/// How often the running app flushes the agent audit ring to disk.
+///
+/// The ring used to reach the file only on a graceful shutdown, so a crash during the runaway loop it
+/// exists to expose took every entry with it, denials included. A save writes only the rows the file
+/// lacks, so a periodic flush costs the new entries rather than the whole log.
+const AGENT_AUDIT_FLUSH: Duration = Duration::from_secs(30);
+
+/// How long a failed listener start waits before it is tried again.
+///
+/// The reconciliation runs once a frame, so a bind that keeps failing would otherwise be retried — and
+/// announced — a hundred times a second. A few seconds is long enough that a condition which clears on
+/// its own (a descriptor freed, a socket released) is picked up promptly, and short enough that a person
+/// who fixes the cause does not sit looking at a page that says nothing happened.
+const AGENT_SERVER_RETRY: Duration = Duration::from_secs(5);
 
 impl ZeusApp {
    pub fn new(cc: &CreationContext) -> Self {
@@ -194,6 +209,162 @@ impl ZeusApp {
       }
    }
 
+   /// Run the endpoint whenever the app runs and there is an agent for it to authenticate.
+   ///
+   /// The listener is not a switch and has no control: it opens as soon as one profile exists — an
+   /// endpoint with nothing to authenticate accepts no one — and closes when the last one is
+   /// deleted. A request that carries no valid token is refused either way.
+   fn reconcile_agent_server(&mut self) {
+      let has_profile = self.ctx.read(|ctx| !ctx.agent_profiles.profiles().is_empty());
+
+      // A locked vault has no agent connections. The listener is left alone — it answers nobody
+      // without a credential — but every credential it minted is dropped here, so a harness that
+      // keeps calling is refused and the next call asks the owner for a new approval. Reconciled from
+      // the frame because every path that locks (the tray, the idle timer, the Lock Now button, a
+      // closing window) ends in this same state, and none of them has a handle to the listener.
+      let locked = self.ctx.read(|ctx| ctx.locked || !ctx.vault_unlocked);
+
+      if locked {
+         SHARED_GUI.read(|gui| {
+            if let Some(server) = gui.agent_server.as_ref() {
+               server.end_agent_sessions();
+            }
+         });
+      }
+
+      let running = SHARED_GUI.read(|gui| gui.agent_server.is_some());
+
+      // Claim the start under the guard, then do it on a worker: `logic` is the GUI thread, and
+      // binding a listener writes the rendezvous card and opens a socket. The flag is what stops the
+      // next frame from starting a second one while the first is still binding.
+      // A failure is waited out rather than retried on the next pass: the reconciliation runs every
+      // frame, and a bind that keeps failing would otherwise spawn a worker and say the same sentence
+      // a hundred times a second for as long as the cause lasts.
+      let start_now = has_profile
+         && !running
+         && SHARED_GUI.write(|gui| {
+            if gui.agent_server.is_some() || gui.agent_server_starting {
+               return false;
+            }
+
+            if let Some((at, _)) = &gui.agent_server_failure
+               && at.elapsed() < AGENT_SERVER_RETRY
+            {
+               return false;
+            }
+
+            gui.agent_server_starting = true;
+            true
+         });
+
+      if start_now {
+         let ctx = self.ctx.clone();
+
+         crate::runtime::rt().spawn_blocking(move || {
+            let (mut candidate, mut failure) =
+               match crate::gui::ui::settings::agents::server::start(&ctx) {
+                  Ok(handle) => (Some(handle), None),
+                  Err(error) => (None, Some(error)),
+               };
+
+            // A profile may have been deleted while the listener was being bound: an endpoint with
+            // nobody to authenticate is what this bracket exists to avoid.
+            let still_wanted = ctx.read(|ctx| !ctx.agent_profiles.profiles().is_empty());
+
+            let orphaned = SHARED_GUI.write(|gui| {
+               gui.agent_server_starting = false;
+               gui.request_repaint();
+
+               match (candidate.take(), failure.take()) {
+                  (Some(handle), _) if still_wanted => {
+                     let port = handle.port();
+                     gui.agent_server = Some(handle);
+                     gui.agent_server_failure = None;
+                     gui.announce(format!("Agent server listening on port {port}."));
+                     None
+                  }
+                  (Some(handle), _) => Some(handle),
+                  (None, Some(error)) => {
+                     let sentence = format!("Could not start the agent server: {error}");
+
+                     // Said once per distinct failure: a retry that fails the same way is the same news,
+                     // and a spoken sentence per attempt is the storm this latch exists to stop.
+                     let unheard =
+                        gui.agent_server_failure.as_ref().is_none_or(|(_, said)| *said != error);
+
+                     gui.agent_server_failure = Some((Instant::now(), error));
+
+                     if unheard {
+                        gui.announce(sentence);
+                     }
+
+                     None
+                  }
+                  (None, None) => None,
+               }
+            });
+
+            // Stopped out here, still on the worker: dropping the handle unlinks the card.
+            drop(orphaned);
+         });
+      } else if !has_profile && running {
+         let stopped = SHARED_GUI.write(|gui| {
+            gui.announce("Agent server stopped.".to_owned());
+            gui.request_repaint();
+
+            gui.agent_server.take()
+         });
+
+         // The handle's drop aborts the accept loop and removes the card; a worker takes that off the
+         // frame for the same reason the bind happens there.
+         if let Some(stopped) = stopped {
+            crate::runtime::rt().spawn_blocking(move || drop(stopped));
+         }
+      }
+   }
+
+   /// Persist the agent audit ring, at most once every [`AGENT_AUDIT_FLUSH`], when it has something new.
+   ///
+   /// An autonomous action's only trace is that ring, and it reached disk only on a graceful shutdown: a
+   /// crash during the very loop it exists to expose left nothing behind. The flush is skipped while the
+   /// vault is locked, and a failed write waits for the next interval rather than retrying tighter.
+   ///
+   /// The write itself runs on a blocking worker: it is a redb commit behind a process-wide save lock, and
+   /// the same lock an agent's own save holds — on this thread it would stall the frame, and land exactly
+   /// while an agent is busy. The claim on the interval is taken here, before the write is handed off, so a
+   /// save that outlives its interval starts one more rather than one per frame.
+   fn flush_agent_audit(&self) {
+      if !self.ctx.vault_unlocked() || self.ctx.ensure_unlocked().is_err() {
+         return;
+      }
+
+      let audit = self.ctx.agent_audit();
+      if !audit.dirty() {
+         return;
+      }
+
+      let due = SHARED_GUI.read(|gui| {
+         gui.last_agent_audit_flush
+            .is_none_or(|last| last.elapsed() >= AGENT_AUDIT_FLUSH)
+      });
+
+      if !due {
+         return;
+      }
+
+      // Measured from the attempt, not the success: a store that refused once must not be retried on
+      // every frame until the next interval.
+      SHARED_GUI.write(|gui| gui.last_agent_audit_flush = Some(Instant::now()));
+
+      let ctx = self.ctx.clone();
+
+      crate::runtime::rt().spawn_blocking(move || {
+         if let Err(e) = ctx.save_agent_audit() {
+            tracing::error!("Failed to save the agent audit log: {:?}", e);
+         }
+      });
+   }
+
    fn toggle_window(&mut self, egui_ctx: &egui::Context) {
       if self.hidden_to_tray {
          self.hidden_to_tray = false;
@@ -276,6 +447,13 @@ fn begin_shutdown(
    }
 
    crate::runtime::rt().spawn(async move {
+      // Before anything is sealed: the Agents page holds its grant edits in a draft until the window
+      // closes, and quitting with Settings open is a close nobody asked the page for. Every other store is
+      // written below, so the one drawer whose writes wait for a close is flushed here, while the vault and
+      // the profile key it needs are still open. The store write is in memory; the sealed file behind it
+      // is saved on a blocking worker, so this holds the frame for the length of an insert.
+      SHARED_GUI.write(|gui| gui.settings.flush_agents_at_shutdown());
+
       let zeus_ctx = SHARED_GUI.write(|gui| {
          gui.loading_window.open("Saving the vault...");
          gui.request_repaint();
@@ -308,6 +486,10 @@ fn begin_shutdown(
                ctx.save_currency_db();
                ctx.save_address_book();
                ctx.save_price_manager();
+
+               if let Err(e) = ctx.save_agent_audit() {
+                  tracing::error!("Failed to save the agent audit log: {:?}", e);
+               }
             })
             .await;
 
@@ -397,6 +579,8 @@ impl eframe::App for ZeusApp {
    /// minimize-to-tray leaves it in. No painting is allowed here.
    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
       self.handle_tray(ctx);
+      self.reconcile_agent_server();
+      self.flush_agent_audit();
 
       // A dapp prompt raised the window from a worker thread (`GUI::bring_to_front`).
       // It already queued the viewport commands; here we only clear the hidden-in-tray
@@ -496,6 +680,7 @@ impl eframe::App for ZeusApp {
                theme,
                &mut gui.appearance_settings,
                &mut gui.keymap,
+               &mut gui.agent_server,
                ui,
             );
 
@@ -510,6 +695,14 @@ impl eframe::App for ZeusApp {
             // the window it was opened from.
             if gui.settings.take_shortcuts_request() {
                gui.shortcut_sheet.open();
+            }
+
+            // The Activity view's link asks for the history page. The window is drawn over the pages
+            // and cannot move them, so the frame closes it and opens what it linked to; the pass
+            // after this one draws it.
+            if let Some(page) = gui.settings.take_page() {
+               gui.settings.close(ctx);
+               crate::gui::ui::panels::left_panel::open_page(gui, ctx, page);
             }
 
             // The app's single announcement channel, after every panel has had its
