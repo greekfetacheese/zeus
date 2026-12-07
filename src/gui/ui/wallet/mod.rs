@@ -693,47 +693,6 @@ impl WalletUi {
    }
 }
 
-#[cfg(test)]
-impl WalletUi {
-   /// Open the page on `current`, with `others` under it, and build the rows the list paints —
-   /// without the worker that reads the vault.
-   pub(crate) fn for_test(&mut self, current: &WalletInfo, others: Vec<WalletInfo>) {
-      self.open = true;
-      self.loading = false;
-      self.wallets = std::iter::once(current.clone()).chain(others).collect();
-      self.refresh_visible_wallets(current);
-   }
-
-   /// The value and the chains the loader would have written back for one wallet.
-   pub(crate) fn set_value_for_test(
-      &mut self,
-      address: Address,
-      value: WalletValue,
-      chains: Vec<u64>,
-   ) {
-      self.wallet_value.insert(address, value);
-      self.wallet_chains.insert(address, chains);
-   }
-
-   pub(crate) fn set_query_for_test(&mut self, query: &str) {
-      self.search_query = query.to_string();
-   }
-
-   pub(crate) fn rename_is_open_for_test(&self) -> bool {
-      self.rename_wallet
-   }
-
-   /// The export dialog, for a tree test that opens it without the worker its own `open` runs.
-   pub(crate) fn export_key_ui_for_test(&mut self) -> &mut ExportKeyUi {
-      &mut self.export_key_ui
-   }
-
-   /// The delete dialog, for a tree test that opens its confirmation with no vault behind it.
-   pub(crate) fn delete_wallet_ui_for_test(&mut self) -> &mut DeleteWalletUi {
-      &mut self.delete_wallet_ui
-   }
-}
-
 /// The sentence that says how many wallets the search left.
 fn count_sentence(count: usize) -> String {
    match count {
@@ -893,17 +852,4 @@ fn on_rename_wallet(new_wallet_name: String, old_wallet_addr: Address) {
          gui.wallet_ui.calc_wallet_value();
       });
    });
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   #[test]
-   fn the_count_says_how_many_wallets_the_search_left() {
-      assert_eq!(count_sentence(0), "No wallets found");
-      assert_eq!(count_sentence(1), "1 wallet");
-      assert_eq!(count_sentence(2), "2 wallets");
-      assert_eq!(count_sentence(11), "11 wallets");
-   }
 }

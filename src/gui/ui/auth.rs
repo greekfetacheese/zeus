@@ -922,23 +922,6 @@ impl RecoverHDWallet {
    }
 }
 
-#[cfg(test)]
-impl RecoverHDWallet {
-   /// Put the flow on the wallet-name window, as accepting the credentials does, for a tree test
-   /// that has no vault behind it.
-   pub(crate) fn begin_wallet_name_for_test(&mut self) {
-      self.begin_wallet_name();
-   }
-
-   /// Fill in the memory sample the background refresh lands, so the requirements warning is
-   /// drawn without waiting on a real machine's numbers.
-   pub(crate) fn set_memory_for_test(&mut self, total: u64, available: u64) {
-      self.memory.total = total;
-      self.memory.available = available;
-      self.memory.last_time_checked = Instant::now();
-   }
-}
-
 fn on_unlock_vault(mut vault: Vault) {
    crate::runtime::rt().spawn_blocking(move || {
       let ctx = SHARED_GUI.write(|gui| {

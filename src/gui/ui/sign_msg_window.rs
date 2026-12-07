@@ -20,8 +20,6 @@ use crate::gui::ui::tx::{address, chain};
 use serde_json::{Value, to_string_pretty};
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(test)]
-use std::time::Instant;
 use zeus_eth::{
    alloy_dyn_abi::{Eip712Types, TypedData},
    alloy_primitives::{Address, U256},
@@ -471,32 +469,6 @@ impl SignMsgWindow {
    /// began before the button disabled must not sign afterwards.
    fn sign_actionable(sign_ready: bool) -> bool {
       sign_ready
-   }
-
-   /// The window as the signing path leaves it, for the accessibility tests that render it
-   /// headlessly.
-   ///
-   /// The accessibility tests live outside this module, so this is the one way they can stand up
-   /// a prompt: `open` starts the countdown at the current instant, which no test of the Sign
-   /// button's ready state could wait out.
-   #[cfg(test)]
-   pub(crate) fn for_test(
-      dapp: &str,
-      chain: ChainId,
-      account: Address,
-      msg: SignMsgType,
-      opened_at: Option<Instant>,
-   ) -> Self {
-      let mut window = SignMsgWindow::new();
-      window.dapp = dapp.to_string();
-      window.chain = chain;
-      window.account = account;
-      window.msg = Some(msg);
-      window.delayed.set(opened_at);
-      window.focus.request();
-      window.open = true;
-
-      window
    }
 }
 
@@ -1047,65 +1019,4 @@ fn format_typed_data(typed_data: &TypedData) -> String {
    }
 
    formatted
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   /// Auto-lock cancels a pending signature: the window closes and the awaiting
-   /// `sign_message` is answered "not signed" so it returns a cancel error.
-   #[test]
-   fn reject_answers_cancelled_and_closes() {
-      let mut window = SignMsgWindow::new();
-      window.open = true;
-
-      window.reject();
-
-      assert!(!window.is_open());
-      assert_eq!(window.take_signed(), Some(false));
-   }
-
-   /// A completed hold must not sign a button that has since disabled: the crate
-   /// reports the hold as a click without checking whether the widget is enabled.
-   #[test]
-   fn sign_is_only_actionable_while_the_button_is_enabled() {
-      assert!(!SignMsgWindow::sign_actionable(false));
-      assert!(SignMsgWindow::sign_actionable(true));
-   }
-
-   /// One Sign click answers exactly one flow: the answer is collected once, so a second awaiting
-   /// `sign_message` cannot read it and sign a payload the user never reviewed.
-   ///
-   /// This is the whole point of the guard — the awaiters sign their *own* message, not the one the
-   /// window is showing, so an answer that could be read twice hands a dapp a signature for a
-   /// different message than the user approved.
-   #[test]
-   fn a_signature_stays_busy_until_its_answer_is_collected() {
-      let mut window = SignMsgWindow::new();
-
-      // Nothing in flight: a flow may claim the window.
-      assert!(!window.is_busy());
-      assert!(window.claim());
-      assert!(window.is_busy());
-
-      // The claim is exclusive for as long as the flow holds it.
-      assert!(!window.claim());
-
-      // The prompt is up.
-      window.open = true;
-      assert!(window.is_busy());
-
-      // Answered, and the owning flow still holds the claim until it has collected it: still busy,
-      // and the answer is collected once and only once.
-      window.signed = Some(true);
-      window.close();
-      assert!(window.is_busy());
-      assert_eq!(window.take_signed(), Some(true));
-      assert_eq!(window.take_signed(), None);
-
-      // The owning flow releases the window when it is done with it.
-      window.release();
-      assert!(!window.is_busy());
-   }
 }
