@@ -237,6 +237,10 @@ struct Release;
 
 impl Drop for Release {
    fn drop(&mut self) {
+      // Close before releasing: while the claim is held no other flow can open the window, so the
+      // prompt this closes is certainly ours. One left drawn after its caller gave up reads as busy
+      // and refuses every later prompt until a person dismisses it.
+      ui::host().dismiss_confirm();
       ui::host().release_confirm();
    }
 }

@@ -135,6 +135,15 @@ pub trait UiHost: Send + Sync + 'static {
    fn open_confirm(&self, req: ConfirmRequest) -> PromptOpen;
    fn take_confirm(&self) -> Option<bool>;
    fn release_confirm(&self);
+
+   /// Close a confirmation whose caller has stopped waiting for it.
+   ///
+   /// An agent's wait is bounded, so the flow can return while the window it raised is still on
+   /// screen. Releasing the claim alone would leave it drawn, and an open window reads as busy
+   /// (`ConfirmWindow::is_busy`), so every later prompt would be refused until the person dismissed
+   /// one nobody was waiting on. Closing it is what makes the refusal the whole of what happened;
+   /// the claim itself stays held until the flow releases it on the way out.
+   fn dismiss_confirm(&self) {}
    fn notify_pending(&self, title: &str, kind: NotificationType);
 
    /// Close a notification that was opened as a spinner and never replaced.

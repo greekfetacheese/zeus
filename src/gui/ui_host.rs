@@ -139,6 +139,13 @@ impl UiHost for GuiHost {
       SHARED_GUI.write(|gui| gui.confirm_window.release());
    }
 
+   fn dismiss_confirm(&self) {
+      SHARED_GUI.write(|gui| {
+         gui.confirm_window.close();
+         gui.request_repaint();
+      });
+   }
+
    fn notify_pending(&self, title: &str, kind: NotificationType) {
       SHARED_GUI.write(|gui| {
          gui.notification.open_with_spinner(title.to_string(), kind);
