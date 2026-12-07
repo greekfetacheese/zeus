@@ -367,43 +367,6 @@ impl MergeNotesWindow {
    }
 }
 
-/// The state a test cannot set from outside: opening the card runs the scan, which needs the
-/// chain and the artifact pack, so the answer it would have landed on is written here instead.
-#[cfg(test)]
-impl MergeNotesWindow {
-   /// Stand the scan's answer up as a known set of notes for one tree of WETH.
-   pub(crate) fn seed_notes_for_test(&mut self, amounts: &[u128]) {
-      self.open_notes_for_test();
-
-      let asset = AssetId::Erc20(ERC20Token::weth().address);
-      let notes: Vec<MergeCandidate> = amounts
-         .iter()
-         .enumerate()
-         .map(|(leaf_index, amount)| MergeCandidate {
-            asset,
-            amount: *amount,
-            tree_number: 0,
-            leaf_index: leaf_index as u32,
-         })
-         .collect();
-
-      self.state = MergeState::Ready(suggest_merge(asset, &notes, 5));
-   }
-
-   /// The answer a tree with nothing left to merge gets.
-   pub(crate) fn seed_no_merge_for_test(&mut self) {
-      self.open_notes_for_test();
-      self.state = MergeState::Ready(None);
-   }
-
-   fn open_notes_for_test(&mut self) {
-      self.open = true;
-      self.currency = Currency::from(ERC20Token::weth());
-      self.chain_id = 1;
-      self.owner = Address::ZERO;
-   }
-}
-
 async fn load_suggestion(
    chain_id: u64,
    asset: AssetId,

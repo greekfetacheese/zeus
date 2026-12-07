@@ -170,12 +170,6 @@ impl UniswapUi {
       self.reader_attached = attached;
    }
 
-   /// Put the pool table in front, for a test that draws the page the window opens on.
-   #[cfg(test)]
-   pub fn open_pools_for_test(&mut self) {
-      self.set_page(Page::Pools);
-   }
-
    /// The words the frame should say, drained by it right after the window has drawn.
    pub fn take_notice(&mut self) -> Option<String> {
       self.notice.take()
