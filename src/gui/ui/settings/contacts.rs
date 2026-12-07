@@ -823,22 +823,6 @@ impl ContactsUi {
    }
 }
 
-#[cfg(test)]
-impl ContactsUi {
-   /// Open the QR page on `contact` with the symbols the real opening path encodes.
-   ///
-   /// That path hands them to a worker which writes the frame's global, and a tree test has no
-   /// frame for it to land in, so the same construction runs here instead.
-   pub(crate) fn show_contact_qr_for_test(&mut self, contact: Contact) {
-      let (evm_address_qr, zk_address_qr) = contact_qrs(&contact);
-
-      self.view = ContactsPageView::Qr;
-      self.qr_window.evm_address_qr = evm_address_qr;
-      self.qr_window.zk_address_qr = zk_address_qr;
-      self.qr_window.contact = Some(contact);
-   }
-}
-
 fn valid_contact_search(contact: &Contact, query: &str) -> bool {
    let query = query.to_lowercase();
 

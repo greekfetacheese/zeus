@@ -1651,40 +1651,6 @@ impl SwapUi {
          gui.ctx.clone()
       })
    }
-
-   /// Stand a quote up without the network: the hops, and the two rows the details pane reads from
-   /// the cache. The cache is keyed to the form as it stands so the next draw keeps it instead of
-   /// recomputing over it.
-   #[cfg(test)]
-   pub(crate) fn seed_quote_for_test(
-      &mut self,
-      ctx: &mut ZeusContext,
-      settings: &UniswapSettingsUi,
-      steps: Vec<SwapStep<AnyUniswapPool>>,
-      min_received: NumericValue,
-      price_impact: f64,
-   ) {
-      let key = QuoteKey {
-         show_swap_metrics: true,
-         ..self.quote_key(ctx, settings)
-      };
-
-      self.quote.swap_steps = steps;
-      self.quote_cache = QuoteCache {
-         key,
-         amount_in_value: self.quote_cache.amount_in_value.clone(),
-         amount_out_value: self.quote_cache.amount_out_value.clone(),
-         min_received,
-         price_impact,
-      };
-   }
-
-   /// Recompute what blocks the swap and say it, the way the frame does before it draws the button.
-   #[cfg(test)]
-   pub(crate) fn refresh_blocked_for_test(&mut self, ctx: &mut ZeusContext) {
-      let blocked = self.blocked(ctx);
-      self.say_blocked(blocked.as_deref());
-   }
 }
 
 /// The route as one sentence, for the node a reader lands on.

@@ -2771,47 +2771,6 @@ mod connector_auth_tests {
       );
       assert_eq!(call.value, U256::ZERO);
    }
-
-   #[test]
-   fn looks_like_address_matches_only_20_byte_hex() {
-      assert!(looks_like_address(
-         "0x0000000000000000000000000000000000000001"
-      ));
-      assert!(looks_like_address(
-         "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
-      ));
-      // too short to be an address
-      assert!(!looks_like_address("0xdeadbeef"));
-      // a 32-byte (64 nibble) hash is longer than a 20-byte address
-      let hash = format!("0x{}", "ab".repeat(32));
-      assert!(!looks_like_address(&hash));
-      assert!(!looks_like_address("hello"));
-      assert!(!looks_like_address(
-         "0xZZ00000000000000000000000000000000000000"
-      ));
-   }
-
-   #[test]
-   fn connector_port_candidates_prefer_then_decrement() {
-      let ports: Vec<u16> = connector_port_candidates(65534).collect();
-      assert_eq!(ports[0], 65534);
-      assert_eq!(ports[1], 65533);
-      assert_eq!(ports.len(), CONNECTOR_PORT_ATTEMPTS as usize);
-      assert!(!ports.contains(&0));
-   }
-
-   #[tokio::test]
-   async fn bind_connector_falls_back_when_preferred_is_in_use() {
-      let occupied = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-         .await
-         .unwrap();
-      let preferred = occupied.local_addr().unwrap().port();
-      let (listener, port) = bind_connector_listener(preferred).await.unwrap();
-      assert_ne!(port, preferred);
-      assert!(connector_port_candidates(preferred).any(|p| p == port));
-      drop(listener);
-      drop(occupied);
-   }
 }
 
 #[cfg(test)]

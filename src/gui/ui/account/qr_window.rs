@@ -262,20 +262,3 @@ impl QrWindow {
       response
    }
 }
-
-#[cfg(test)]
-impl QrWindow {
-   /// Open the window on `wallet` without encoding either code: the encoding runs on a worker that
-   /// writes the frame's global, and a tree test has no frame for it to land in.
-   pub(crate) fn open_for_test(&mut self, wallet: Option<WalletInfo>) {
-      self.open = true;
-      self.wallet = wallet;
-      self.focus.request();
-   }
-
-   /// Open on `wallet` with the button that opened it, so a test can check the focus comes back.
-   pub(crate) fn open_for_test_with_opener(&mut self, wallet: Option<WalletInfo>, opener: Id) {
-      self.open_for_test(wallet);
-      self.opener = Some(opener);
-   }
-}

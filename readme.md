@@ -157,15 +157,7 @@ The agent endpoint is built for this too: an autonomous action says what it did 
 
 Developed against Orca on Linux, which needs the AT-SPI bridge (GNOME and KDE start it; a bare window manager needs `at-spi2-core`). The same tree reaches Narrator and NVDA on Windows through AccessKit's platform adapter; those passes are less exercised, so reports are welcome.
 
-### Reporting an accessibility problem
-
-The tree a reader is handed can be dumped from the test suite:
-
-```
-ZEUS_ACCESSIBILITY_DUMP=1 cargo test --features dev --bin zeus accessibility
-```
-
-This writes `logs/accessibility-tree.txt`, one line per node with its role, name, value, description and actions. It is taken from a headless test frame rather than the running app, so it shows what the interface *would* say on that screen. Please attach it to the issue, with the screen you were on and what you expected to hear.
+If something on screen is not said, or is said wrongly, please open an issue with the screen you were on and what you expected to hear.
 
 ---
 

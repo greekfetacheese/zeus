@@ -437,23 +437,6 @@ fn on_delete_wallet(wallet: WalletInfo, is_current: bool) {
 }
 
 #[cfg(test)]
-impl DeleteWalletUi {
-   /// Open the confirmation on `wallet` with its credentials already verified — the state
-   /// `on_verify_credentials` leaves behind — so a tree test needs no vault, runtime or worker.
-   pub(crate) fn for_test(&mut self, wallet: WalletInfo) {
-      self.open(wallet);
-      self.verified_credentials = true;
-      self.credentials_form.close();
-   }
-
-   /// Whether the flow still authorizes a delete: the verified credentials and the wallet they
-   /// were proved for, which a cancel must drop.
-   pub(crate) fn holds_authorization_for_test(&self) -> bool {
-      self.verified_credentials && self.wallet_to_delete.is_some()
-   }
-}
-
-#[cfg(test)]
 mod tests {
    use super::*;
    use secure_types::SecureString;

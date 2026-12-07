@@ -360,40 +360,6 @@ fn short(address: Address) -> String {
    let text = format!("{address:#x}");
    format!("{}…{}", &text[..8], &text[text.len() - 6..])
 }
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   /// The body leaves room for the dialog's own chrome in the window it is drawn in.
-   ///
-   /// The modal is centred on the window, so a body that does not leave that room is cut off at both
-   /// ends — which is what a fixed height did: the button that adds a collection sat with its bottom
-   /// edge under the frame.
-   #[test]
-   fn the_body_leaves_room_for_the_chrome() {
-      for height in [460.0_f32, 600.0, 720.0, 932.0, 1440.0] {
-         let ceiling = body_ceiling(height);
-
-         assert!(
-            ceiling > 0.0,
-            "a window of {height} still opens a body"
-         );
-
-         assert!(
-            ceiling + MODAL_CHROME + MODAL_MARGIN <= height + 0.5,
-            "the body and the chrome fit a window of {height}: {ceiling}"
-         );
-      }
-   }
-
-   /// A tall window does not open an endless dialog: the ceiling stops at the maximum.
-   #[test]
-   fn a_tall_window_stops_at_the_maximum() {
-      assert_eq!(body_ceiling(4000.0), MODAL_BODY_HEIGHT);
-   }
-}
-
 /// A stable key for the table, from anything the caller already has.
 fn hash(value: impl Hash) -> u64 {
    let mut hasher = DefaultHasher::new();

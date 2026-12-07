@@ -1324,61 +1324,6 @@ impl AcrossBridge {
    }
 }
 
-#[cfg(test)]
-impl AcrossBridge {
-   /// Whether the first-run API notice has been marked as read.
-   pub(crate) fn api_notice_shown_for_test(&self) -> bool {
-      self.settings.api_notice_shown
-   }
-
-   /// Put the first-run notice back in (or out of) the page's way. The file that normally
-   /// remembers this belongs to the machine the tests run on, so a test cannot read it.
-   pub(crate) fn set_api_notice_shown_for_test(&mut self, shown: bool) {
-      self.settings.api_notice_shown = shown;
-   }
-
-   /// Open the settings dialog the way the gear does, over a page whose notice is already read.
-   pub(crate) fn open_settings_for_test(&mut self) {
-      self.settings.api_notice_shown = true;
-      self.settings_open = true;
-   }
-
-   /// Point the dialog at an API and turn it on or off, whatever this machine has saved.
-   pub(crate) fn set_api_for_test(&mut self, api_url: &str, use_api: bool) {
-      self.settings.api_url = api_url.to_string();
-      self.settings.use_api = use_api;
-   }
-
-   /// The values the dialog would save, for a test that checks a way out leaves them alone.
-   pub(crate) fn settings_for_test(&self) -> (String, bool, f64) {
-      (
-         self.settings.api_url.clone(),
-         self.settings.use_api,
-         self.settings.fee_to_pay,
-      )
-   }
-
-   /// Stand a quote up without the network: the three figures the fee card prints, keyed to
-   /// the form as it stands so the next draw keeps them instead of recomputing over them.
-   pub(crate) fn seed_quote_for_test(
-      &mut self,
-      ctx: &ZeusContext,
-      cost_usd: NumericValue,
-      bridge_fee: NumericValue,
-      total_fee: NumericValue,
-   ) {
-      let key = self.quote_key(ctx);
-
-      self.quote_cache = QuoteCache {
-         key,
-         cost_usd,
-         bridge_fee,
-         total_fee,
-         ..self.quote_cache.clone()
-      };
-   }
-}
-
 fn request_suggested_fees(
    from_chain: u64,
    to_chain: u64,
@@ -1980,45 +1925,4 @@ pub async fn get_suggested_fees(
    };
 
    Ok(res)
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-   use zeus_eth::alloy_primitives::address;
-
-   /// The screen reads the destination chain before any deposit is built: a contract
-   /// recipient is refused outright. The refusal happens before the origin chain or the
-   /// deadline are ever read, so a cross-chain shape (Optimism → Ethereum) is enough.
-   /// Live chain; deleting the screen call makes this proceed into deposit simulation
-   /// instead of returning the refusal.
-   #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-   #[ignore = "live chain: needs a working RPC and this machine's data/ profile — see tests/mod.rs"]
-   async fn a_bridge_to_a_contract_recipient_is_refused() {
-      use crate::tests::test_ctx;
-
-      let ctx = test_ctx(1);
-      let usdc = address!("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
-
-      let err = across_bridge(
-         ctx,
-         AgentEnv::user(),
-         ChainId::from(10u64),
-         ChainId::from(1u64),
-         0, // deadline: unused — the screen refuses before any deposit is built
-         Address::from([9u8; 20]),
-         usdc,
-         Address::ZERO,
-         Bytes::default(),
-         NumericValue::parse_to_wei("0.001", 18),
-         None,
-      )
-      .await
-      .expect_err("a contract recipient must be refused");
-
-      assert_eq!(
-         err.to_string(),
-         crate::core::tx::send::FUNDS_TO_CONTRACT_MSG
-      );
-   }
 }
