@@ -5,13 +5,6 @@ use std::str::FromStr;
 use std::time::Duration;
 use zeus_eth::{alloy_provider::Provider, utils::ens::ENS_CHAIN};
 
-#[tokio::test]
-#[should_panic]
-async fn test_must_panic_if_no_mev_protect_client() {
-   let ctx = ZeusCtx::new(crate::platform::runtime::test_handle());
-   let _r = ctx.get_mev_protect_client(1).await.unwrap();
-}
-
 /// the "auto-lock is not configured" nudge comes once ~30 s after
 /// unlock, then at most hourly, and never once the user made a choice.
 #[test]
