@@ -52,8 +52,8 @@ use crate::{
 };
 
 use super::{
-   ProvedCall, RailgunAsset, expect_single_event, prove, railgun_ready, resync_railgun_later,
-   settle_railgun_op, simulate_proved,
+   ProvedCall, ProvedSim, RailgunAsset, expect_single_event, prove, railgun_ready,
+   resync_railgun_later, settle_railgun_op, simulate_proved,
 };
 
 /// Default public Pimlico bundler RPC for a chain.
@@ -275,13 +275,22 @@ async fn unshield_self_broadcast(
       storage: StoragePrefetch::Railgun(railgun_address),
    };
 
-   let sim = simulate_proved(
+   // What this unshield can move on the public side: the asset it releases. This path never
+   // unwraps, so no wrapped native token is involved.
+   let watch = match &asset {
+      RailgunAsset::Fungible(currency) => DiffWatch::exact([currency.address()]),
+      // An NFT's ownership change is read from the logs, not an ERC-20 balance.
+      RailgunAsset::Nft(_) => DiffWatch::exact([]),
+   };
+
+   let ProvedSim { sim, diffs } = simulate_proved(
       ctx.clone(),
       chain,
       from,
       &call,
       prefetch,
       Some(gas_limit),
+      Some(watch),
    )
    .await?;
 
@@ -338,6 +347,9 @@ async fn unshield_self_broadcast(
    .await?;
 
    tx_analysis.set_block_number(block_number);
+   if let Some((balance, approval)) = diffs {
+      tx_analysis.set_diffs(balance, approval);
+   }
    // What the unshield's own event says leaves the private pool for the recipient, and the protocol's
    // cut it took first: the promise is the amount asked for, so the fee has to travel beside it.
    tx_analysis.set_measured_out(unshield_params.amount.clone().unwrap_or_default());
@@ -707,6 +719,19 @@ async fn unshield_via_paymaster(
    let interact_to = signed.entry_point;
    let value = U256::ZERO;
 
+   // What this unshield can move on the public side, named before the fork runs: the asset it
+   // releases, the fee token the paymaster is paid in, and the wrapped native token when the
+   // release is unwrapped to ETH.
+   let mut watched = vec![fee_token.address];
+
+   if let RailgunAsset::Fungible(currency) = asset {
+      watched.push(currency.address());
+   }
+
+   if unwrap_to_eth {
+      watched.push(ERC20Token::wrapped_native_token(chain.id()).address);
+   }
+
    // Diffs come from the simulation, not the receipt: a bundler broadcasts this
    // one, so the confirm window is the only place the user sees what it does.
    let probe = DiffProbe::start(
@@ -716,9 +741,7 @@ async fn unshield_via_paymaster(
       from,
       interact_to,
       handle_ops_data.clone(),
-      // A sweep, not a watch: whatever is passed here is read for balances only, so it must stay
-      // `Discovered` or the portfolio that catches a silently moved token is gone.
-      &DiffWatch::default(),
+      &DiffWatch::exact(watched),
    );
 
    let eth_balance_after;

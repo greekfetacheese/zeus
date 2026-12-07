@@ -10,9 +10,10 @@ use std::{
    time::{Duration, Instant},
 };
 
+use crate::core::sim::diff::DiffProbe;
 use crate::core::types::EnsRecipientGuard;
 use crate::core::{
-   AgentEnv, Amount, DecodedEvent, SendTxOptions, SendTxRequest, TransactionAnalysis,
+   AgentEnv, Amount, DecodedEvent, DiffWatch, SendTxOptions, SendTxRequest, TransactionAnalysis,
    TransactionRich, TransferParams, TxPromise, ZeusContext, ZeusCtx,
    ensure_recipient_is_not_contract, send_transaction,
 };
@@ -1519,6 +1520,19 @@ pub(crate) async fn send_eth(
 
    let fork_db = factory.new_sandbox_fork();
 
+   // Zeus builds this transfer itself, to a recipient already screened as an EOA: the only contract
+   // the call names is that recipient, and a native send moves no token at all.
+   let watch = DiffWatch::exact([]);
+   let probe = DiffProbe::start(
+      ctx.clone(),
+      chain,
+      block_id,
+      from,
+      interact_to,
+      call_data.clone(),
+      &watch,
+   );
+
    let mut transfer_params = TransferParams {
       currency: eth.clone().into(),
       sender: from,
@@ -1530,6 +1544,7 @@ pub(crate) async fn send_eth(
    let _real_amount_sent;
    let logs;
    let gas_used;
+   let measured;
 
    {
       let spec = ctx.node_spec(chain).await;
@@ -1568,7 +1583,17 @@ pub(crate) async fn send_eth(
 
       gas_used = res.tx_gas_used();
       logs = res.logs().to_vec();
+      measured = probe.measure(ctx.clone(), chain, block_id, &logs, &mut evm);
    }
+
+   let (balance_diff, approval_diff) = measured
+      .resolve(
+         ctx.clone(),
+         chain,
+         *sender_eth_balance_before,
+         sender_eth_balance_after,
+      )
+      .await?;
 
    let eth_cur = eth.clone().into();
    let amount_usd = ctx.get_currency_value_for_amount(amount.f64(), &eth_cur);
@@ -1604,6 +1629,7 @@ pub(crate) async fn send_eth(
    .await?;
 
    tx_analysis.set_block_number(block.header.number);
+   tx_analysis.set_diffs(balance_diff, approval_diff);
    tx_analysis.set_main_event(DecodedEvent::Transfer(transfer_params));
    // What the recipient's own balance gained in the simulation: the amount a transfer tax would leave.
    tx_analysis.set_measured_out(real_amount_sent_proof.clone());
@@ -1701,6 +1727,19 @@ pub(crate) async fn send_token(
 
    let fork_db = factory.new_sandbox_fork();
 
+   // The token this flow transfers is the only contract the call names: a plain transfer moves
+   // that token and no allowance.
+   let watch = DiffWatch::exact([token.address]);
+   let probe = DiffProbe::start(
+      ctx.clone(),
+      chain,
+      block_id,
+      from,
+      interact_to,
+      call_data.clone(),
+      &watch,
+   );
+
    let mut transfer_params = TransferParams {
       currency: token.clone().into(),
       sender: from,
@@ -1712,6 +1751,7 @@ pub(crate) async fn send_token(
    let eth_balance_after;
    let logs;
    let gas_used;
+   let measured;
 
    {
       let spec = ctx.node_spec(chain).await;
@@ -1747,7 +1787,17 @@ pub(crate) async fn send_token(
       real_amount_sent = real_amount;
       gas_used = res.tx_gas_used();
       logs = res.logs().to_vec();
+      measured = probe.measure(ctx.clone(), chain, block_id, &logs, &mut evm);
    }
+
+   let (balance_diff, approval_diff) = measured
+      .resolve(
+         ctx.clone(),
+         chain,
+         eth_balance_before,
+         eth_balance_after,
+      )
+      .await?;
 
    let amount_usd = ctx.get_token_value_for_amount(amount.f64(), &token);
    let real_amount_sent = NumericValue::format_wei(real_amount_sent, token.decimals);
@@ -1780,6 +1830,7 @@ pub(crate) async fn send_token(
    .await?;
 
    tx_analysis.set_block_number(block.header.number);
+   tx_analysis.set_diffs(balance_diff, approval_diff);
    tx_analysis.set_main_event(DecodedEvent::Transfer(transfer_params));
    // What the recipient's own balance gained in the simulation: the amount a transfer tax would leave.
    tx_analysis.set_measured_out(real_amount_sent_proof.clone());

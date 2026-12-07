@@ -9,12 +9,14 @@ use std::{
    time::{Duration, Instant},
 };
 
+use crate::core::sim::approval_diff::{ApprovalCandidate, ApprovalKind};
+use crate::core::sim::diff::DiffProbe;
 use crate::core::types::{BundlerUrl, EnsRecipientGuard};
 use crate::core::urls::ZeusUrl;
 use crate::core::{
-   AgentEnv, Amount, DecodedEvent, SendTxOptions, SendTxRequest, ShieldParams, TransactionAnalysis,
-   TransactionRich, TxPromise, ZeusContext, ZeusCtx, ensure_allowance, ensure_approval_for_all,
-   ensure_erc721_approve, send_transaction,
+   AgentEnv, Amount, DecodedEvent, DiffWatch, SendTxOptions, SendTxRequest, ShieldParams,
+   TransactionAnalysis, TransactionRich, TxPromise, ZeusContext, ZeusCtx, ensure_allowance,
+   ensure_approval_for_all, ensure_erc721_approve, send_transaction,
 };
 use crate::{
    gui::ui::common::{
@@ -40,7 +42,7 @@ use crate::gui::{
 };
 use crate::utils::simulate::{
    AccountPrefetch, ForkPrefetch, ForkSim, ForkSimRequest, StoragePrefetch, native_balance_at,
-   pinned_head, railgun_common_accounts, simulate_on_fork,
+   pinned_head, railgun_common_accounts, simulate_on_fork_with,
 };
 use egui_elements::{
    Button, Checkbox, Chip, ChipRole, Label, Modal, SecureTextEdit, Spinner, Theme,
@@ -2227,7 +2229,32 @@ pub(crate) async fn shield(
    let common_accounts = railgun_common_accounts(chain.id());
    accounts.extend(common_accounts.into_iter().map(AccountPrefetch::contract));
 
-   let sim = simulate_on_fork(
+   // What a shield can move, named before the fork runs: the asset being shielded, and for a
+   // fungible one the allowance Railgun was granted to pull it (which the shield spends).
+   let watch = match &asset {
+      RailgunAsset::Fungible(currency) => {
+         let token = currency.to_erc20().into_owned();
+
+         DiffWatch::exact([token.address]).with_approvals([ApprovalCandidate {
+            kind: ApprovalKind::Erc20,
+            token: token.address,
+            spender: railgun_address,
+         }])
+      }
+      // An NFT's approval is per token or per collection, read from the calldata and the logs.
+      RailgunAsset::Nft(_) => DiffWatch::exact([]),
+   };
+   let probe = DiffProbe::start(
+      ctx.clone(),
+      chain,
+      block_id,
+      from,
+      interact_to,
+      calldata.clone(),
+      &watch,
+   );
+
+   let (sim, measured) = simulate_on_fork_with(
       ctx.clone(),
       chain,
       ForkPrefetch {
@@ -2243,6 +2270,7 @@ pub(crate) async fn shield(
          gas_limit: None,
          authorization_list: vec![],
       },
+      |evm, sim| probe.measure(ctx.clone(), chain, block_id, &sim.logs, evm),
    )
    .await?;
 
@@ -2272,6 +2300,15 @@ pub(crate) async fn shield(
 
    let eth_balance_before = eth_balance_before_fut.await?;
 
+   let (balance_diff, approval_diff) = measured
+      .resolve(
+         ctx.clone(),
+         chain,
+         eth_balance_before,
+         eth_balance_after,
+      )
+      .await?;
+
    let mut tx_analysis = TransactionAnalysis::new(
       ctx.clone(),
       chain.id(),
@@ -2290,6 +2327,7 @@ pub(crate) async fn shield(
 
    // Transact logs are not public ERC-20 transfers, so record the intent.
    tx_analysis.set_block_number(block_number);
+   tx_analysis.set_diffs(balance_diff, approval_diff);
    // What the note the shield created actually holds, in the asset's units — the commitment's value, which
    // is already net of the protocol's cut. Promising the amount that was asked for and measuring what
    // arrived against it is what makes the shortfall mean something: measured whatever came back would be

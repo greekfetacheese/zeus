@@ -6,6 +6,7 @@ use tokio::time::sleep;
 use anyhow::anyhow;
 use zeus_eth::{
    alloy_primitives::{Address, Bytes, U256},
+   alloy_rpc_types::BlockId,
    currency::{Currency, ERC20Token},
    nft::{NftStandard, NftToken},
    types::ChainId,
@@ -16,8 +17,9 @@ use zeus_railgun::{
    transact::TransactionBuilder,
 };
 
-use crate::core::ZeusCtx;
-use crate::utils::simulate::{ForkPrefetch, ForkSim, ForkSimRequest, simulate_on_fork};
+use crate::core::sim::diff::DiffProbe;
+use crate::core::{ApprovalDiff, BalanceDiff, DiffWatch, ZeusCtx};
+use crate::utils::simulate::{ForkPrefetch, ForkSim, ForkSimRequest, simulate_on_fork_with};
 
 /// What the user is moving into or out of Railgun.
 ///
@@ -116,6 +118,10 @@ pub async fn prove(
 /// Local notes the chain already spent revert with "note already spent", which
 /// means local state is behind: that schedules a resync and surfaces the failure
 /// rather than pretending the transaction is simply invalid.
+///
+/// `watch` measures signer balance and approval deltas beside the call, the same way
+/// [`simulate_for_analysis`](crate::core::sim::simulate_for_analysis) does: `None` measures
+/// nothing, and the diffs come back already resolved against the fork's native balances.
 pub async fn simulate_proved(
    ctx: ZeusCtx,
    chain: ChainId,
@@ -123,7 +129,8 @@ pub async fn simulate_proved(
    call: &ProvedCall,
    prefetch: ForkPrefetch,
    gas_limit: Option<u64>,
-) -> Result<ForkSim, anyhow::Error> {
+   watch: Option<DiffWatch>,
+) -> Result<ProvedSim, anyhow::Error> {
    let req = ForkSimRequest {
       from,
       interact_to: call.interact_to,
@@ -133,16 +140,58 @@ pub async fn simulate_proved(
       authorization_list: vec![],
    };
 
-   match simulate_on_fork(ctx.clone(), chain, prefetch, req).await {
-      Ok(sim) => Ok(sim),
-      Err(e) => {
-         if e.to_string().contains("note already spent") {
-            resync_railgun_later(ctx, chain);
-         }
+   let block_id = BlockId::number(prefetch.block.header.number);
+   let probe = watch.map(|watch| {
+      DiffProbe::start(
+         ctx.clone(),
+         chain,
+         block_id,
+         from,
+         call.interact_to,
+         call.calldata.clone(),
+         &watch,
+      )
+   });
+   let probe_ctx = ctx.clone();
+   let resolve_ctx = ctx.clone();
 
-         Err(anyhow!("Simulation failed: {:?}", e))
-      }
-   }
+   let (sim, measured) =
+      match simulate_on_fork_with(ctx.clone(), chain, prefetch, req, |evm, sim| {
+         probe.map(|probe| probe.measure(probe_ctx, chain, block_id, &sim.logs, evm))
+      })
+      .await
+      {
+         Ok(pair) => pair,
+         Err(e) => {
+            if e.to_string().contains("note already spent") {
+               resync_railgun_later(ctx, chain);
+            }
+
+            return Err(anyhow!("Simulation failed: {:?}", e));
+         }
+      };
+
+   let diffs = match measured {
+      Some(measured) => Some(
+         measured
+            .resolve(
+               resolve_ctx,
+               chain,
+               sim.balance_before,
+               sim.balance_after,
+            )
+            .await?,
+      ),
+      None => None,
+   };
+
+   Ok(ProvedSim { sim, diffs })
+}
+
+/// A proved call's fork simulation, and what a watch measured beside it.
+pub struct ProvedSim {
+   pub sim: ForkSim,
+   pub diffs: Option<(BalanceDiff, ApprovalDiff)>,
 }
 
 /// Gate every Railgun operation: supported, enabled, provider ready, not syncing,

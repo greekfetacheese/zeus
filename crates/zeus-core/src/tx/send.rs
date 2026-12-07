@@ -1197,10 +1197,21 @@ pub async fn delegate_to(
    let signed_authorization =
       signed_7702_authorization(&wallet, chain.id(), delegate_to, auth_nonce)?;
 
+   // A removal installs no code at the wallet, so the only contract the send names is the wallet
+   // itself and an exact watch reads just that. Installing a delegation hands a contract control
+   // of the account, so that path keeps the portfolio sweep.
+   let watch = if delegate_to.is_zero() {
+      DiffWatch::exact([])
+   } else {
+      DiffWatch::default()
+   };
+
    let (_, rich) = send_transaction(
       ctx.clone(),
       source_is_zeus,
-      SendTxRequest::new(chain, from, from).authorization_list(vec![signed_authorization]),
+      SendTxRequest::new(chain, from, from)
+         .watch(watch)
+         .authorization_list(vec![signed_authorization]),
       SendTxOptions {
          priority: env.priority,
          authority: env.authority,

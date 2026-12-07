@@ -3,11 +3,12 @@
 use crate::assets::icons::Icons;
 use crate::core::agent::settings::Applied;
 use crate::core::persisted::{PersistedFile, ensure_data_dir, file_path};
+use crate::core::sim::approval_diff::{ApprovalCandidate, ApprovalKind};
 use crate::core::types::EnsRecipientGuard;
 use crate::core::urls::ZeusUrl;
 use crate::core::{
-   AgentEnv, Amount, BridgeParams, DecodedEvent, SendTxOptions, SendTxRequest, TransactionAnalysis,
-   TransactionRich, TxPromise, ZeusContext, ZeusCtx, read_recipient_account,
+   AgentEnv, Amount, BridgeParams, DecodedEvent, DiffWatch, SendTxOptions, SendTxRequest,
+   TransactionAnalysis, TransactionRich, TxPromise, ZeusContext, ZeusCtx, read_recipient_account,
    refuse_contract_recipient, send_transaction,
 };
 use crate::gui::ui::common::notices;
@@ -1628,6 +1629,16 @@ pub(crate) async fn send_bridge_deposit(
    let auth_list = Vec::new();
    let value = input_amount.wei();
 
+   // This flow builds its own deposit calldata to the SpokePool it names: the only asset the
+   // signer can lose is the wrapped native token, and the only allowance the deposit can spend is
+   // that token's, to the pool.
+   let input_token = ERC20Token::wrapped_native_token(chain.id());
+   let watch = DiffWatch::exact([input_token.address]).with_approvals([ApprovalCandidate {
+      kind: ApprovalKind::Erc20,
+      token: input_token.address,
+      spender: interact_to,
+   }]);
+
    let simulated = simulate_for_analysis(
       ctx.clone(),
       chain,
@@ -1636,6 +1647,7 @@ pub(crate) async fn send_bridge_deposit(
       call_data.clone(),
       value,
       Vec::new(),
+      Some(watch),
    )
    .await?;
 
@@ -1668,6 +1680,9 @@ pub(crate) async fn send_bridge_deposit(
    )
    .await?;
    tx_analysis.set_block_number(simulated.block_number);
+   if let Some((balance, approval)) = simulated.diffs {
+      tx_analysis.set_diffs(balance, approval);
+   }
    // The destination promise is what the deposit's own log says will arrive there; the source chain can
    // only be simulated, so this is the bridge's measured value rather than a public balance delta.
    tx_analysis.set_measured_out(params.received.clone());

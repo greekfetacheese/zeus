@@ -2,6 +2,9 @@
 
 use crate::ZeusCtx;
 
+use super::approval_diff::ApprovalDiff;
+use super::balance_diff::{BalanceDiff, DiffWatch};
+use super::diff::DiffProbe;
 use super::prefetch::{
    AccountPrefetch, AccountStorage, fetch_accounts_info, fetch_storage_for_pools,
    fetch_storage_for_railgun,
@@ -134,6 +137,8 @@ pub struct SimulatedCall {
    pub balance_after: U256,
    /// The block the fork was pinned to (see [`ForkSim::block_number`]).
    pub block_number: u64,
+   /// What the watch measured, when the caller named one.
+   pub diffs: Option<(BalanceDiff, ApprovalDiff)>,
 }
 
 /// Contract storage to load into the fork before simulating.
@@ -354,6 +359,11 @@ pub async fn simulate_on_fork_with<R>(
 }
 
 /// Prefetch, fork, and simulate a call. Native before/after are the same EVM snapshot.
+///
+/// `watch` decides what is measured beside the call: `None` measures nothing, which is the shape
+/// every caller had before the watch existed; a watch reads the contracts it names (or sweeps the
+/// portfolio, for [`DiffWatch::Discovered`]) and answers signer balance and approval deltas in
+/// [`SimulatedCall::diffs`].
 pub async fn simulate_for_analysis(
    ctx: ZeusCtx,
    chain: ChainId,
@@ -362,10 +372,11 @@ pub async fn simulate_for_analysis(
    call_data: Bytes,
    value: U256,
    extra_prefetch: Vec<AccountPrefetch>,
+   watch: Option<DiffWatch>,
 ) -> Result<SimulatedCall, anyhow::Error> {
    let client = ctx.get_client_manager();
 
-   let (block, _) = pinned_head(ctx.clone(), chain, BlockId::latest()).await?;
+   let (block, block_id) = pinned_head(ctx.clone(), chain, BlockId::latest()).await?;
 
    let bytecode = client
       .request(chain.id(), |client| async move {
@@ -386,7 +397,23 @@ pub async fn simulate_for_analysis(
    ];
    accounts.extend(extra_prefetch);
 
-   let sim = simulate_on_fork(
+   // Started before the fork runs so the pre-state reads overlap the simulation; the after side is
+   // measured on the post-simulation EVM, which is why the probe travels into the closure below.
+   let probe = watch.map(|watch| {
+      DiffProbe::start(
+         ctx.clone(),
+         chain,
+         block_id,
+         from,
+         interact_to,
+         call_data.clone(),
+         &watch,
+      )
+   });
+   let probe_ctx = ctx.clone();
+   let resolve_ctx = ctx.clone();
+
+   let (sim, measured) = simulate_on_fork_with(
       ctx,
       chain,
       ForkPrefetch {
@@ -402,8 +429,23 @@ pub async fn simulate_for_analysis(
          gas_limit: None,
          authorization_list: Vec::new(),
       },
+      |evm, sim| probe.map(|probe| probe.measure(probe_ctx, chain, block_id, &sim.logs, evm)),
    )
    .await?;
+
+   let diffs = match measured {
+      Some(measured) => Some(
+         measured
+            .resolve(
+               resolve_ctx,
+               chain,
+               sim.balance_before,
+               sim.balance_after,
+            )
+            .await?,
+      ),
+      None => None,
+   };
 
    Ok(SimulatedCall {
       logs: sim.logs,
@@ -411,5 +453,6 @@ pub async fn simulate_for_analysis(
       balance_before: sim.balance_before,
       balance_after: sim.balance_after,
       block_number: sim.block_number,
+      diffs,
    })
 }

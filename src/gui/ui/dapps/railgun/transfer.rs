@@ -29,7 +29,8 @@ use crate::{
 };
 
 use super::{
-   ProvedCall, RailgunAsset, SettledOp, prove, railgun_ready, settle_railgun_op, simulate_proved,
+   ProvedCall, ProvedSim, RailgunAsset, SettledOp, prove, railgun_ready, settle_railgun_op,
+   simulate_proved,
 };
 
 /// Private transfer of notes from the current wallet's 0zk address to another 0zk address.
@@ -305,13 +306,14 @@ async fn exec_private_transfer(
       storage: StoragePrefetch::Railgun(railgun_address),
    };
 
-   let sim = simulate_proved(
+   let ProvedSim { sim, .. } = simulate_proved(
       ctx.clone(),
       chain,
       from,
       &call,
       prefetch,
       Some(gas_limit),
+      None,
    )
    .await?;
 

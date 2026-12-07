@@ -1,8 +1,9 @@
 //! UI for viewing and revoking ERC20 / Permit2 / NFT token approvals.
 
 use crate::assets::icons::Icons;
+use crate::core::sim::approval_diff::ApprovalCandidate;
 use crate::core::{
-   AgentEnv, DecodedEvent, NftApproveParams, PermitParams, SendTxOptions, SendTxRequest,
+   AgentEnv, DecodedEvent, DiffWatch, NftApproveParams, PermitParams, SendTxOptions, SendTxRequest,
    TokenApproveParams, TransactionAnalysis, TransactionRich, WalletInfo, ZeusContext, ZeusCtx,
    send_transaction, signature,
 };
@@ -1291,6 +1292,10 @@ pub(crate) async fn revoke_nft_approval(
       calldata.clone(),
       value,
       Vec::new(),
+      // An NFT approval is read from the calldata and logs, not from an ERC-20 balance or
+      // allowance, so the watch names no token: the exact list is empty and the probe still reads
+      // the collection it calls.
+      Some(DiffWatch::exact([])),
    )
    .await?;
 
@@ -1310,6 +1315,9 @@ pub(crate) async fn revoke_nft_approval(
    )
    .await?;
    analysis.set_block_number(simulated.block_number);
+   if let Some((balance, approval)) = simulated.diffs {
+      analysis.set_diffs(balance, approval);
+   }
    analysis.set_main_event(DecodedEvent::NftApprove(revoked));
 
    let (_, rich) = send_transaction(
@@ -1368,6 +1376,15 @@ pub(crate) async fn revoke_erc20_approval(
       calldata.clone(),
       value,
       Vec::new(),
+      // The token whose allowance is cleared, and that allowance itself: a revoke is one
+      // `approve(spender, 0)` and cannot move anything else.
+      Some(
+         DiffWatch::exact([token.address]).with_approvals([ApprovalCandidate {
+            kind: crate::core::sim::approval_diff::ApprovalKind::Erc20,
+            token: token.address,
+            spender,
+         }]),
+      ),
    )
    .await?;
 
@@ -1395,6 +1412,9 @@ pub(crate) async fn revoke_erc20_approval(
    )
    .await?;
    analysis.set_block_number(simulated.block_number);
+   if let Some((balance, approval)) = simulated.diffs {
+      analysis.set_diffs(balance, approval);
+   }
    analysis.set_main_event(DecodedEvent::TokenApprove(params));
 
    let (_, rich) = send_transaction(
@@ -1496,6 +1516,14 @@ async fn revoke_permit2_approval(
       calldata.clone(),
       U256::ZERO,
       Vec::new(),
+      // A Permit2 revoke writes the registry entry for (token, spender) and moves nothing else.
+      Some(
+         DiffWatch::exact([token_addr]).with_approvals([ApprovalCandidate {
+            kind: crate::core::sim::approval_diff::ApprovalKind::Permit2,
+            token: token_addr,
+            spender,
+         }]),
+      ),
    )
    .await?;
 
@@ -1526,6 +1554,9 @@ async fn revoke_permit2_approval(
    )
    .await?;
    analysis.set_block_number(simulated.block_number);
+   if let Some((balance, approval)) = simulated.diffs {
+      analysis.set_diffs(balance, approval);
+   }
    analysis.set_main_event(DecodedEvent::Permit(params));
 
    let source_is_zeus = true;
