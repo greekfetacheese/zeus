@@ -19,7 +19,7 @@ use crate::sim::diff::{diffs_from_receipt, simulate_and_diff};
 use crate::tx::notification::NotificationType;
 use crate::tx::promise::TxPromise;
 use crate::tx::review::{SimReview, review_with};
-use crate::ui::{self, PromptOpen, TxConfirmRequest};
+use crate::ui::{self, LoadingId, PromptOpen, TxConfirmRequest};
 use zeus_eth::{
    alloy_contract::private::Provider,
    alloy_network::{
@@ -324,6 +324,11 @@ pub fn default_gas_limit(gas_used: u64) -> u64 {
 /// because only the mined one replaces it. A guard rather than a reset at each exit point, for the same
 /// reason the confirmation claim is one: the paths that need it are exactly the ones that are easy to
 /// miss, and a dropped future has to clear them too.
+///
+/// The spinner it clears is the *message* it raised, named by the token [`SendWindows::open`] was handed.
+/// The loading window is one slot, so clearing it outright would also take away a message another
+/// in-flight send raised after this one: a send that fails while a second is still working must leave
+/// that second one's sentence where it is.
 struct SendWindows {
    /// Set once the windows have become someone else's to close: the mined notification replaces the
    /// pending one, and the spinner is reset beside it.
@@ -335,17 +340,21 @@ struct SendWindows {
    /// own confirmation would otherwise dismiss the notification of the send that is already broadcasting —
    /// taking "Transaction in progress" off the screen while the transaction is on its way.
    raised: bool,
+   /// The spinner this send raised, so its cleanup removes that message and not whichever one is on
+   /// screen.
+   spinner: LoadingId,
 }
 
 impl SendWindows {
    /// Open the spinner a send starts with.
    fn open(message: &str) -> Self {
-      ui::host().open_loading(message);
+      let spinner = ui::host().open_loading(message);
       ui::host().request_repaint();
 
       Self {
          handed_over: false,
          raised: false,
+         spinner,
       }
    }
 
@@ -387,7 +396,7 @@ impl Drop for SendWindows {
          ui::host().dismiss_pending();
       }
 
-      ui::host().reset_loading();
+      ui::host().close_loading(self.spinner);
    }
 }
 

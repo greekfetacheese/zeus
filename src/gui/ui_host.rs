@@ -8,7 +8,7 @@
 use crate::core::tx::TransactionRich;
 use crate::core::tx::notification::NotificationType;
 use crate::core::ui::{
-   ConfirmRequest, PromptOpen, SignRequest, TxConfirmAnswer, TxConfirmRequest, UiHost,
+   ConfirmRequest, LoadingId, PromptOpen, SignRequest, TxConfirmAnswer, TxConfirmRequest, UiHost,
 };
 use crate::gui::SHARED_GUI;
 use crate::gui::ui::common::windows::authorising_prompt_busy;
@@ -20,12 +20,22 @@ impl UiHost for GuiHost {
       SHARED_GUI.request_repaint();
    }
 
-   fn open_loading(&self, msg: &str) {
-      SHARED_GUI.write(|gui| gui.loading_window.open(msg));
+   fn open_loading(&self, msg: &str) -> LoadingId {
+      SHARED_GUI.write(|gui| LoadingId::new(gui.loading_window.open(msg)))
    }
 
    fn reset_loading(&self) {
       SHARED_GUI.write(|gui| gui.loading_window.reset());
+   }
+
+   fn close_loading(&self, id: LoadingId) {
+      SHARED_GUI.write(|gui| {
+         gui.loading_window.close(id.get());
+         // The message that shows in its place is a change the frame has not drawn yet, and the flow
+         // that got here may be the last thing to wake the app. The reset this replaces never asked
+         // for a repaint because nothing new appeared when it cleared the window; revealing does.
+         gui.request_repaint();
+      });
    }
 
    fn open_tx_confirm(&self, req: TxConfirmRequest) -> PromptOpen {

@@ -108,6 +108,27 @@ pub struct ConfirmSubject {
    pub value: String,
 }
 
+/// What one loading message was opened under.
+///
+/// The spinner is a single slot shared by every flow, so "clear the spinner" is ambiguous the moment two
+/// flows can hold one at the same time: the cleanup of a flow that ended used to wipe whichever message
+/// was on screen, including one another in-flight flow had raised after it. The token [`UiHost::open_loading`]
+/// returns names the message a flow raised, and [`UiHost::close_loading`] removes that one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadingId(u64);
+
+impl LoadingId {
+   /// A token for the window's own numbering.
+   pub const fn new(id: u64) -> Self {
+      Self(id)
+   }
+
+   /// The number this token stands for, for the window that minted it.
+   pub const fn get(self) -> u64 {
+      self.0
+   }
+}
+
 /// The prompt surface `core` drives.
 ///
 /// Implemented once by the GUI (`GuiHost`) and once headlessly ([`NoUi`]). Every
@@ -115,8 +136,19 @@ pub struct ConfirmSubject {
 /// release it through the matching `release_*` method and never wedge the next one.
 pub trait UiHost: Send + Sync + 'static {
    fn request_repaint(&self);
-   fn open_loading(&self, msg: &str);
+
+   /// Raise the spinner with `msg`, and hand back the token that names it.
+   fn open_loading(&self, msg: &str) -> LoadingId;
+
    fn reset_loading(&self);
+
+   /// Remove the message `id` raised, revealing the one it displaced.
+   ///
+   /// [`Self::reset_loading`] clears the window outright, which is what a flow that owns the screen
+   /// wants. A flow whose message another flow has since replaced closes its own token instead, so it
+   /// cannot take that flow's message off the screen while that flow is still working.
+   fn close_loading(&self, _id: LoadingId) {}
+
    fn open_tx_confirm(&self, req: TxConfirmRequest) -> PromptOpen;
    fn take_tx_confirm(&self) -> Option<TxConfirmAnswer>;
    fn release_tx_confirm(&self);
@@ -212,7 +244,9 @@ struct NoUi;
 impl UiHost for NoUi {
    fn request_repaint(&self) {}
 
-   fn open_loading(&self, _msg: &str) {}
+   fn open_loading(&self, _msg: &str) -> LoadingId {
+      LoadingId::new(0)
+   }
 
    fn reset_loading(&self) {}
 

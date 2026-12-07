@@ -540,7 +540,22 @@ pub struct LoadingWindow {
    notice: Option<String>,
    pub size: (f32, f32),
    pub anchor: (Align2, Vec2),
+   /// The messages flows are still holding, oldest first, with the token each was opened under.
+   ///
+   /// The window draws one message — the one raised last — so this is not a stack of what a reader sees:
+   /// it is what lets a flow that ends remove its own message and let the one it displaced show again,
+   /// instead of clearing whatever happens to be on screen.
+   held: Vec<(u64, String)>,
+   /// The token the next message is opened under. Monotonic, so a token is never reused in one run.
+   held_next: u64,
 }
+
+/// How many held messages the window remembers.
+///
+/// A flow that raises a message per step would otherwise grow the list for as long as it runs. Four covers
+/// the deepest chain the app builds today (a page's own sentence, then a send's), and the oldest is dropped
+/// rather than the newest: what a reader can still be shown again is the more recent step, not the first.
+const HELD_MESSAGES: usize = 4;
 
 /// Dedicated id for the loading window's strike.
 ///
@@ -574,6 +589,8 @@ impl LoadingWindow {
          notice: None,
          size: (200.0, 100.0),
          anchor: (Align2::CENTER_CENTER, vec2(0.0, 0.0)),
+         held: Vec::new(),
+         held_next: 0,
       }
    }
 
@@ -586,20 +603,63 @@ impl LoadingWindow {
       self.notice.take()
    }
 
-   pub fn open(&mut self, msg: impl Into<String>) {
+   /// Raise the window with `msg`, and hand back the token that names this message.
+   pub fn open(&mut self, msg: impl Into<String>) -> u64 {
       let msg = msg.into();
 
-      // The window says a message when the wait starts or its sentence changes. A second open
-      // carrying the sentence already on the window is the same wait continuing, and saying it
-      // again would interrupt the reader with a phase that has not moved on.
+      self.raise(&msg);
+
+      self.held_next = self.held_next.wrapping_add(1);
+      let id = self.held_next;
+
+      self.held.push((id, msg));
+
+      if self.held.len() > HELD_MESSAGES {
+         self.held.remove(0);
+      }
+
+      id
+   }
+
+   /// Remove one flow's message, and show the one it displaced.
+   ///
+   /// A token this window never handed out, or one already removed, is a no-op: that message is not
+   /// here, so there is nothing of it to take off the screen.
+   pub fn close(&mut self, id: u64) {
+      let Some(index) = self.held.iter().position(|(held, _)| *held == id) else {
+         return;
+      };
+
+      let was_top = index + 1 == self.held.len();
+      self.held.remove(index);
+
+      if !was_top {
+         return;
+      }
+
+      match self.held.last() {
+         Some((_, msg)) => {
+            let msg = msg.clone();
+            self.raise(&msg);
+         }
+         None => self.reset(),
+      }
+   }
+
+   /// Put `msg` on the window, saying it only when it is new to the reader.
+   ///
+   /// The window says a message when the wait starts or its sentence changes. A second open carrying
+   /// the sentence already on the window is the same wait continuing, and saying it again would
+   /// interrupt the reader with a phase that has not moved on.
+   fn raise(&mut self, msg: &str) {
       if !self.open || self.msg != msg {
          // The window cannot announce from inside its own draw — the frame holds the only channel —
          // so the message waits here for the pass that says it.
-         self.notice = Some(msg.clone());
+         self.notice = Some(msg.to_owned());
       }
 
       self.open = true;
-      self.msg = msg;
+      self.msg = msg.to_owned();
    }
 
    /// Change the message drawn while the window is up, without raising it for announcement.
@@ -616,6 +676,9 @@ impl LoadingWindow {
       self.size = (200.0, 100.0);
       // A message the work finished before it was drawn is not said after it finished.
       self.notice = None;
+      // The window is gone, so no flow holds a message on it any more: a token closed after this finds
+      // nothing to remove rather than resetting a window a later flow has raised again.
+      self.held.clear();
    }
 
    pub fn new_size(&mut self, size: (f32, f32)) {
