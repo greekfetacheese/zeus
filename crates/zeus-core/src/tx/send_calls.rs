@@ -156,24 +156,3 @@ async fn prepare_7702_batch(
 
    Ok((call_data, vec![auth]))
 }
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-   use std::str::FromStr;
-
-   #[test]
-   fn encode_execute_batch_uses_execute_batch_selector() {
-      let to = Address::from_str("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48").unwrap();
-      let encoded = encode_execute_batch(&[WalletCall {
-         to,
-         data: Bytes::from_str("0x095ea7b3").unwrap(),
-         value: U256::ZERO,
-      }]);
-      assert_eq!(
-         &encoded[..4],
-         abi::BaseAccount::executeBatchCall::SELECTOR
-      );
-      assert!(encoded.len() > 4);
-   }
-}

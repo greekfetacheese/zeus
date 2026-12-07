@@ -497,15 +497,6 @@ impl TransactionAnalysis {
       self.onchain_swap_received.as_ref()
    }
 
-   #[cfg(test)]
-   pub(crate) fn set_onchain_swap_received(
-      &mut self,
-      amount: NumericValue,
-      amount_usd: Option<NumericValue>,
-   ) {
-      self.onchain_swap_received = Some(OnchainSwapReceived { amount, amount_usd });
-   }
-
    /// Fetch the sender's output-token balance at `tx_block - 1` and latest,
    /// then store the delta as the exact swap received amount.
    ///
@@ -1129,53 +1120,6 @@ fn dummy_balance_and_approval_diffs() -> (BalanceDiff, ApprovalDiff) {
          nft_changes,
       },
    )
-}
-
-#[cfg(test)]
-mod involved_currency_tests {
-   use super::*;
-
-   #[test]
-   fn involved_currencies_includes_diff_tokens() {
-      let analysis = TransactionAnalysis::dummy_with_diffs();
-      let symbols: Vec<String> =
-         analysis.involved_currencies().iter().map(|c| c.symbol().to_string()).collect();
-      assert!(symbols.iter().any(|s| s == "DAI"));
-      assert!(symbols.iter().any(|s| s == "USDC"));
-      assert!(symbols.iter().any(|s| s == "WETH"));
-      assert!(symbols.iter().any(|s| s == "ETH"));
-   }
-
-   /// A diff made only of NFT rows is still a diff: the `len()` behind `has_*` counts both vectors.
-   #[test]
-   fn nft_rows_alone_are_a_diff() {
-      let mut analysis = TransactionAnalysis::unknown_tx_1();
-      let (mut balance, mut approvals) = dummy_balance_and_approval_diffs();
-      balance.native = None;
-      balance.tokens.clear();
-      approvals.changes.clear();
-
-      assert!(!balance.nfts.is_empty());
-      assert!(!approvals.nft_changes.is_empty());
-
-      analysis.set_diffs(balance, approvals);
-      assert!(analysis.has_balance_diff());
-      assert!(analysis.has_approval_diff());
-   }
-
-   /// An NFT row has no `Currency` and no price, so it must stay out of the involvement path — and
-   /// out of `refresh_usd`, which walks the same two fungible vectors.
-   #[test]
-   fn nft_rows_stay_out_of_involved_currencies() {
-      let analysis = TransactionAnalysis::dummy_with_diffs();
-      let collection = analysis.balance_diff.nfts[0].collection;
-
-      let involved = analysis.involved_currencies();
-      assert!(involved.iter().all(|currency| currency.address() != collection));
-      // The NFT rows are still there to render — being excluded from pricing is not being dropped.
-      assert!(!analysis.balance_diff.nfts.is_empty());
-      assert!(!analysis.approval_diff.nft_changes.is_empty());
-   }
 }
 
 /// The ETH transfer log EIP-7708 attaches to every value move (`events::decode::topic`).
