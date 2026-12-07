@@ -117,14 +117,6 @@ pub fn delayed_action_description(opened_at: Option<Instant>) -> Option<String> 
    delayed_action_remaining(opened_at).map(|secs| format!("Available in {secs} seconds"))
 }
 
-/// `(enabled, label)` for Sign/Confirm. `None` means no delay (in-app Zeus prompts).
-pub fn delayed_action_label(opened_at: Option<Instant>, ready_label: &str) -> (bool, String) {
-   match delayed_action_description(opened_at) {
-      Some(description) => (false, description),
-      None => (true, ready_label.to_string()),
-   }
-}
-
 /// The wait before a prompt's action is available, and the one announcement that it ended.
 ///
 /// A prompt that puts its Sign/Connect/Confirm button behind [`ACTION_UNLOCK_DELAY`] holds one of
@@ -169,6 +161,19 @@ impl DelayedAction {
    /// The sentence for a control that cannot be used yet, or `None` once it can.
    pub fn description(&self) -> Option<String> {
       delayed_action_description(self.opened_at)
+   }
+
+   /// The action's visible text while it waits, or `action` once it is available.
+   ///
+   /// The seconds sit beside the verb rather than replacing it: a button whose whole text is a
+   /// timer leaves nothing on screen that says what the click does. They are drawn, never named
+   /// — a node whose name moves every second is a new control to a reader on each frame — so
+   /// every caller pins the name to the verb itself.
+   pub fn label(&self, action: &str) -> String {
+      match self.remaining() {
+         Some(secs) => format!("{action} (wait {secs}s)"),
+         None => action.to_string(),
+      }
    }
 
    /// The sentence for the frame the wait ended, once per prompt.

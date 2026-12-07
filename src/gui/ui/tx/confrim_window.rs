@@ -1,5 +1,6 @@
 use egui::{
-   Align, CollapsingHeader, Id, Key, Layout, Order, Rect, RichText, ScrollArea, Sense, Ui, vec2,
+   Align, CollapsingHeader, Id, Key, Layout, Order, Rect, RichText, Role, ScrollArea, Sense, Ui,
+   WidgetInfo, vec2,
 };
 use egui_elements::{Button, Modal, Theme};
 
@@ -888,7 +889,10 @@ impl TxConfirmationWindow {
                      if !confirm_ready {
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
                      }
-                     let text = RichText::new("Confirm").size(theme.typography.large);
+
+                     // A button whose whole text is a timer has no verb on screen either, so the
+                     // wait sits beside the verb instead of replacing it.
+                     let text = RichText::new(self.delayed.label("Confirm")).size(theme.typography.large);
                      let confirm = Button::new(text).min_size(button_size).visuals(button_visuals);
 
                      // Copy the settings out first: the widget needs an owned
@@ -905,6 +909,10 @@ impl TxConfirmationWindow {
                      // could pay must not confirm after the balance drops mid-hold.
                      let actionable = Self::confirm_actionable(sufficient_balance, confirm_ready);
                      let response = ui.add_enabled(actionable, confirm);
+
+                     // The wait is drawn beside the verb, so the name stays the verb.
+                     let enabled = response.enabled();
+                     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Confirm"));
 
                      // A disabled control is still a node, and its description is the one part
                      // of it a reader can reach: the wait and the short balance both go there.

@@ -398,14 +398,11 @@ impl ConnectDappWindow {
 
                   // A button whose whole text is a timer has no verb on screen either, so the
                   // wait sits beside the verb instead of replacing it.
-                  let label = match remaining {
-                     Some(secs) => format!("Connect (wait {secs}s)"),
-                     None => "Connect".to_string(),
-                  };
-
-                  let connect = Button::new(RichText::new(label).size(theme.typography.normal))
-                     .visuals(button_visuals)
-                     .min_size(button_size);
+                  let connect = Button::new(
+                     RichText::new(self.delayed.label("Connect")).size(theme.typography.normal),
+                  )
+                  .visuals(button_visuals)
+                  .min_size(button_size);
 
                   let response = ui.add_enabled(ready, connect);
                   let enabled = response.enabled();

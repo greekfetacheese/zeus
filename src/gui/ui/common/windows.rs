@@ -5,7 +5,7 @@
 //! - LoadingWindow - Window to indicate a loading state
 //! - MsgWindow - Simple window diplaying a message, for example an error
 
-use super::delayed_action_label;
+use super::DelayedAction;
 use crate::gui::{GUI, SHARED_GUI};
 use crate::utils::{
    TimeStamp,
@@ -65,8 +65,9 @@ pub struct ConfirmWindow {
    /// The window stays general — most prompts are two sentences and two buttons — and this is the one
    /// optional shape for the prompts whose answer is a comparison rather than an approval.
    pub subject: Option<String>,
-   /// When the prompt became visible. `None` skips the Confirm delay (in-app Zeus prompts).
-   opened_at: Option<Instant>,
+   /// The wait before Confirm is usable, and the one announcement that says the wait ended.
+   /// `None` skips the delay (in-app Zeus prompts).
+   delayed: DelayedAction,
    pub size: (f32, f32),
 }
 
@@ -79,7 +80,7 @@ impl ConfirmWindow {
          msg: String::new(),
          msg2: None,
          subject: None,
-         opened_at: None,
+         delayed: DelayedAction::default(),
          size: (450.0, 250.0),
       }
    }
@@ -115,7 +116,7 @@ impl ConfirmWindow {
       // Previous Confirm/Reject must not auto-approve the next prompt
       // (connect and switch share this window).
       self.confirm = None;
-      self.opened_at = if delay { Some(Instant::now()) } else { None };
+      self.delayed.set(if delay { Some(Instant::now()) } else { None });
       claimed
    }
 
@@ -241,17 +242,31 @@ impl ConfirmWindow {
                ui.horizontal(|ui| {
                   ui.spacing_mut().item_spacing.x = theme.spacing.xl;
                   let visuals = theme.button_visuals();
-                  let (confirm_ready, confirm_label) =
-                     delayed_action_label(self.opened_at, "Confirm");
+                  // The countdown sits beside the verb, never in the node's name: a name that
+                  // moves every second makes the same control a new one each frame.
+                  let confirm_ready = self.delayed.is_ready();
                   if !confirm_ready {
                      ui.ctx().request_repaint_after(Duration::from_millis(100));
                   }
-                  let button =
-                     Button::new(RichText::new(confirm_label).size(theme.typography.normal))
-                        .visuals(visuals)
-                        .min_size(button_size);
+                  let button = Button::new(
+                     RichText::new(self.delayed.label("Confirm")).size(theme.typography.normal),
+                  )
+                  .visuals(visuals)
+                  .min_size(button_size);
 
-                  if ui.add_enabled(confirm_ready, button).clicked() {
+                  let response = ui.add_enabled(confirm_ready, button);
+
+                  // The wait is drawn beside the verb, so the name stays the verb; the sentence
+                  // is the one part of a disabled control a reader can still reach.
+                  let enabled = response.enabled();
+                  response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Confirm"));
+                  if let Some(description) = self.delayed.description() {
+                     ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.set_description(description);
+                     });
+                  }
+
+                  if response.clicked() {
                      self.close();
                      self.confirm = Some(true);
                   }

@@ -1,8 +1,8 @@
 //! UI that allows the user to inspect and sign a message
 
 use egui::{
-   Align, FontId, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, ScrollArea, Sense,
-   TextEdit, Ui, vec2,
+   Align, FontId, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Role, ScrollArea, Sense,
+   TextEdit, Ui, WidgetInfo, vec2,
 };
 use egui_elements::{Button, Label, Modal, Theme};
 
@@ -346,15 +346,17 @@ impl SignMsgWindow {
                      let button_size = vec2(ui.available_width() * 0.5, 45.0);
 
                      ui.horizontal(|ui| {
-                        // The countdown changes the button's description, never its name: a name
-                        // that moves every second makes the same control a new one each frame, and
+                        // The countdown sits beside the verb, never in the node's name: a name that
+                        // moves every second makes the same control a new one each frame, and
                         // "Sign" is the one word that says what the click does.
                         let sign_ready = self.delayed.is_ready();
                         if !sign_ready {
                            ui.ctx().request_repaint_after(Duration::from_millis(100));
                         }
 
-                        let text = RichText::new("Sign").size(normal);
+                        // A button whose whole text is a timer has no verb on screen either, so the
+                        // wait sits beside the verb instead of replacing it.
+                        let text = RichText::new(self.delayed.label("Sign")).size(normal);
                         let ok_btn = Button::new(text).min_size(button_size);
 
                         // Copy the settings out first: the widget needs an owned
@@ -372,6 +374,10 @@ impl SignMsgWindow {
                         // defence rather than a live bug.
                         let actionable = Self::sign_actionable(sign_ready);
                         let response = ui.add_enabled(actionable, ok_btn);
+
+                        // The wait is drawn beside the verb, so the name stays the verb.
+                        let enabled = response.enabled();
+                        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Sign"));
 
                         // A disabled control is still a node, and its description is the one part
                         // of it a reader can reach: the wait while it runs goes there.
