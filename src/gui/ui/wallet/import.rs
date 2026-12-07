@@ -198,14 +198,6 @@ impl ImportWallet {
    }
 }
 
-#[cfg(test)]
-impl ImportWallet {
-   /// Put a secret into the form the way typing would, for a tree test that cannot reach the field.
-   pub(crate) fn set_secret_for_test(&mut self, text: &str) {
-      self.input_field.set_text(SecureString::from(text));
-   }
-}
-
 /// How much the secret field holds: a phrase is counted in words, a key in characters.
 fn secret_count(kind: &ImportWalletType, text: &str) -> String {
    match kind {

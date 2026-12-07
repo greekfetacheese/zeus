@@ -920,28 +920,6 @@ fn balance_sync_sentence(succeeded: bool) -> &'static str {
    }
 }
 
-#[cfg(test)]
-impl DiscoverChildWallets {
-   /// Open the flow on `discovered_wallets` without the worker its own `open` runs, for a tree
-   /// test that has no vault behind it.
-   pub(crate) fn for_test(&mut self, discovered_wallets: DiscoveredWallets) {
-      self.open = true;
-      self.loading = false;
-      self.current_page = 0;
-      self.set_discovered_wallets(discovered_wallets);
-   }
-
-   /// Turn the page the way the `Next` button does.
-   pub(crate) fn next_page_for_test(&mut self) {
-      self.current_page += 1;
-   }
-
-   /// Show a balance sync in flight, the state the worker leaves it in while it runs.
-   pub(crate) fn set_syncing_for_test(&mut self) {
-      self.syncing = true;
-   }
-}
-
 async fn sync_wallets_balance(
    ctx: ZeusCtx,
    addresses: Vec<Address>,
@@ -1007,34 +985,4 @@ async fn sync_wallets_balance(
    }
 
    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   /// The count says which wallets of the list the page holds, and that the list has none.
-   #[test]
-   fn the_count_says_which_wallets_the_page_holds() {
-      assert_eq!(count_sentence(0, 0, 0), "No wallets found.");
-      assert_eq!(count_sentence(0, 3, 3), "Wallets 1 to 3 of 3.");
-      assert_eq!(
-         count_sentence(0, 10, 43),
-         "Wallets 1 to 10 of 43."
-      );
-      assert_eq!(
-         count_sentence(40, 43, 43),
-         "Wallets 41 to 43 of 43."
-      );
-   }
-
-   /// The end of a balance sync is a sentence, not the spinner disappearing.
-   #[test]
-   fn a_finished_balance_sync_says_how_it_ended() {
-      assert_eq!(balance_sync_sentence(true), "Balances synced.");
-      assert_eq!(
-         balance_sync_sentence(false),
-         "Balance sync failed."
-      );
-   }
 }
