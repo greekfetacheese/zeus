@@ -70,6 +70,13 @@ impl UiHost for GuiHost {
       SHARED_GUI.write(|gui| gui.tx_confirmation_window.release());
    }
 
+   fn dismiss_tx_confirm(&self) {
+      SHARED_GUI.write(|gui| {
+         gui.tx_confirmation_window.dismiss();
+         gui.request_repaint();
+      });
+   }
+
    fn open_sign(&self, req: SignRequest) -> PromptOpen {
       SHARED_GUI.write(|gui| {
          if authorising_prompt_busy(gui) {

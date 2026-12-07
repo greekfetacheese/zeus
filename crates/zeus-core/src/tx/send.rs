@@ -754,6 +754,11 @@ pub async fn confirm_tx(
       if let Some(limit) = agent_wait
          && waiting.elapsed() > limit
       {
+         // The window was raised for this flow, and the flow is leaving: close it while the claim is
+         // still held, or it stays on screen shutting the single-prompt gate for every later action,
+         // with a Confirm that records an answer nobody is left to collect.
+         ui::host().dismiss_tx_confirm();
+
          return Err(TxRefusal::Unanswered.into());
       }
    };

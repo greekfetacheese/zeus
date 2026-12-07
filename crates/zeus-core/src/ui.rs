@@ -120,6 +120,15 @@ pub trait UiHost: Send + Sync + 'static {
    fn open_tx_confirm(&self, req: TxConfirmRequest) -> PromptOpen;
    fn take_tx_confirm(&self) -> Option<TxConfirmAnswer>;
    fn release_tx_confirm(&self);
+
+   /// Close a transaction confirmation whose caller has stopped waiting for it.
+   ///
+   /// An agent's confirmation is bounded (see `AGENT_CONFIRM_WAIT`), so the flow can return while the
+   /// window it raised is still on screen. Releasing the claim is not enough: the prompt would keep the
+   /// single-prompt gate shut for every later action, and a Confirm click on it would record an answer
+   /// nobody is left to collect. Closing it is what makes the refusal the whole of what happened. The
+   /// claim itself stays held: the flow is still unwinding and releases it on the way out.
+   fn dismiss_tx_confirm(&self) {}
    fn open_sign(&self, req: SignRequest) -> PromptOpen;
    fn take_sign(&self) -> Option<bool>;
    fn release_sign(&self);

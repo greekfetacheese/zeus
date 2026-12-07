@@ -185,18 +185,21 @@ pub fn token_change(
 /// The default, `DiffWatch::Discovered`, is what every path has always done: the signer's whole
 /// portfolio plus whatever the call and its logs name. That is the safe shape for a callee nobody
 /// vetted — a malicious token's `transfer` runs arbitrary code and can move a token the call never
-/// mentions, and only the portfolio sweep sees it.
+/// mentions, and only the portfolio sweep sees it. It can still name allowances, which are read beside
+/// the sweep: naming one is never a reason to stop discovering the rest.
 ///
 /// `DiffWatch::Exact` is for the flows whose movement is known before the fork runs: Zeus builds the
 /// calldata itself, to a router or protocol it names, and every contract the move can touch is one the
 /// flow can list. The pre-state fetch reads exactly what the watch names, so it overlaps the fork; the
 /// simulation's own logs are still folded in afterwards, so a hop through a token the flow did not list
 /// still gets its row.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffWatch {
-   /// The portfolio, the call target and every log address. Today's behaviour, and the default.
-   #[default]
-   Discovered,
+   /// The portfolio, the call target and every log address, plus any allowance named here.
+   Discovered {
+      /// Allowances read in addition to the ones the sweep discovers. Empty for a plain sweep.
+      approvals: Vec<ApprovalCandidate>,
+   },
    /// Only these contracts: each one is probed for the signer's balance, and each allowance for its value.
    Exact {
       tokens: Vec<Address>,
@@ -204,6 +207,14 @@ pub enum DiffWatch {
       /// why the kind has to travel with the pair instead of being inferred from the spender.
       approvals: Vec<ApprovalCandidate>,
    },
+}
+
+impl Default for DiffWatch {
+   fn default() -> Self {
+      Self::Discovered {
+         approvals: Vec::new(),
+      }
+   }
 }
 
 impl DiffWatch {
@@ -217,27 +228,31 @@ impl DiffWatch {
       }
    }
 
-   /// Add the allowances to read, each with its kind. A token joins the balance list too: an allowance
-   /// change is always reported beside the balance it belongs to.
+   /// Add the allowances to read, each with its kind. On an exact watch a token joins the balance list
+   /// too: an allowance change is always reported beside the balance it belongs to. On a discovered one
+   /// the sweep already reads the balances, so only the pairs are added.
    ///
    /// Adding is adding: a watch built in two steps — `exact(a).with_approvals(x).with_approvals(y)` —
    /// watches both sets, because the second call must not be the one that silently stops reading the
-   /// first. Everything is deduplicated once, so the same candidate named twice is one read.
+   /// first. That holds for a discovered watch too, which used to drop the pairs it was handed. Everything
+   /// is deduplicated once, so the same candidate named twice is one read.
    #[must_use]
    pub fn with_approvals(mut self, approvals: impl IntoIterator<Item = ApprovalCandidate>) -> Self {
       let approvals: Vec<ApprovalCandidate> = approvals.into_iter().collect();
 
-      if let Self::Exact {
-         tokens,
-         approvals: held,
-      } = &mut self
-      {
-         for candidate in &approvals {
-            tokens.push(candidate.token);
-         }
+      match &mut self {
+         Self::Discovered { approvals: held } => merge_candidates(held, approvals),
+         Self::Exact {
+            tokens,
+            approvals: held,
+         } => {
+            for candidate in &approvals {
+               tokens.push(candidate.token);
+            }
 
-         *tokens = dedup(std::mem::take(tokens));
-         *held = dedup_candidates(std::mem::take(held).into_iter().chain(approvals).collect());
+            *tokens = dedup(std::mem::take(tokens));
+            merge_candidates(held, approvals);
+         }
       }
 
       self
@@ -245,8 +260,19 @@ impl DiffWatch {
 
    /// Whether the probe should look for addresses it was not told about.
    pub fn discovers(&self) -> bool {
-      matches!(self, Self::Discovered)
+      matches!(self, Self::Discovered { .. })
    }
+}
+
+/// Add one set of allowance candidates to another, keeping their first occurrences.
+fn merge_candidates(held: &mut Vec<ApprovalCandidate>, more: Vec<ApprovalCandidate>) {
+   if more.is_empty() {
+      return;
+   }
+
+   let mut all = std::mem::take(held);
+   all.extend(more);
+   *held = dedup_candidates(all);
 }
 
 /// The same addresses in order, first occurrence kept.
@@ -867,7 +893,12 @@ mod tests {
    /// existing path has always done.
    #[test]
    fn the_default_watch_is_the_portfolio_sweep() {
-      assert_eq!(DiffWatch::default(), DiffWatch::Discovered);
+      assert_eq!(
+         DiffWatch::default(),
+         DiffWatch::Discovered {
+            approvals: Vec::new()
+         }
+      );
       assert!(DiffWatch::default().discovers());
    }
 

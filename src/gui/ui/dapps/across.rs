@@ -1694,20 +1694,7 @@ pub(crate) async fn send_bridge_deposit(
             output: params.output_currency.clone(),
             expected_out: params.amount.clone(),
             // The relay fee is part of the bargain, not a loss, and the review excludes it by name.
-            //
-            // It is one number in *one* currency, and that is the output's: `amount` and `received` are
-            // both read in the destination token's own units (the input leg is scaled by the input token's
-            // decimals and the output leg by the output token's), so their difference is output-denominated
-            // and must be formatted with the output token's decimals. Formatting it on the input side —
-            // which is what this did — makes the number a quantity in neither currency, and on a route whose
-            // legs have different decimals it lands either past the shortfall ceiling (a legitimate bridge
-            // refused) or past the promised amount itself (the ceiling unable to compare anything).
-            fee: params
-               .amount
-               .wei()
-               .checked_sub(params.received.wei())
-               .filter(|fee| !fee.is_zero())
-               .map(|fee| NumericValue::format_wei(fee, params.output_currency.decimals())),
+            fee: bridge_fee(&params),
          }),
          ..Default::default()
       },
@@ -1715,6 +1702,29 @@ pub(crate) async fn send_bridge_deposit(
    .await?;
 
    Ok(rich)
+}
+
+/// The bridge's own cut, stated only when one unit can hold both legs of the deposit.
+///
+/// `amount` is the deposit's input amount and `received` its output amount, so their difference is a
+/// fee only when the two legs are the same asset at the same scale — the route this flow builds, which
+/// deposits the chain's wrapped native on both sides. On a route the flow never builds the difference
+/// would be a quantity in neither currency, and the review would then either refuse a legitimate bridge
+/// or let the fee ceiling compare against a number that is not the promise.
+fn bridge_fee(params: &BridgeParams) -> Option<NumericValue> {
+   let one_unit = params.input_currency.symbol() == params.output_currency.symbol()
+      && params.input_currency.decimals() == params.output_currency.decimals();
+
+   if !one_unit {
+      return None;
+   }
+
+   params
+      .amount
+      .wei()
+      .checked_sub(params.received.wei())
+      .filter(|fee| !fee.is_zero())
+      .map(|fee| NumericValue::format_wei(fee, params.output_currency.decimals()))
 }
 
 async fn wait_for_fill(

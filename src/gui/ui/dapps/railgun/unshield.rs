@@ -72,15 +72,21 @@ fn eip7702_delegated_code(implementation: Address) -> Bytes {
 /// What an unshield promises, when the asset has a currency to weigh it in.
 ///
 /// An NFT has no currency and no price, so it states no promise and is reviewed by nothing — the same
-/// behaviour it had before this review existed. The amount is what the user asked to unshield; the
-/// protocol's own cut is already taken before the withdrawal, so it is not a fee this promise allows.
-fn unshield_promise(asset: &RailgunAsset, amount_wei: U256) -> Option<TxPromise> {
+/// behaviour it had before this review existed. The amount is what the user asked to withdraw, and the
+/// protocol's own cut is stated beside it: the recipient receives the two less the fee, so a promise
+/// that did not allow it would read every unshield as a loss of exactly the protocol fee.
+fn unshield_promise(
+   asset: &RailgunAsset,
+   amount_wei: U256,
+   fee: Option<NumericValue>,
+) -> Option<TxPromise> {
    match asset {
       RailgunAsset::Fungible(currency) => Some(TxPromise::Unshield {
          amount: Amount::new(
             currency.clone(),
             NumericValue::format_wei(amount_wei, currency.decimals()),
          ),
+         fee,
       }),
       RailgunAsset::Nft(_) => None,
    }
@@ -332,8 +338,10 @@ async fn unshield_self_broadcast(
    .await?;
 
    tx_analysis.set_block_number(block_number);
-   // What the unshield's own event says leaves the private pool for the recipient.
+   // What the unshield's own event says leaves the private pool for the recipient, and the protocol's
+   // cut it took first: the promise is the amount asked for, so the fee has to travel beside it.
    tx_analysis.set_measured_out(unshield_params.amount.clone().unwrap_or_default());
+   let protocol_fee = unshield_params.fee.clone();
    tx_analysis.set_main_event(DecodedEvent::Unshield(unshield_params));
 
    let tx_opt = SendTxOptions {
@@ -342,7 +350,7 @@ async fn unshield_self_broadcast(
       keep_intent_event: true,
       ens_recipient: recipient_guard,
       authority: env.authority.clone(),
-      promise: unshield_promise(asset, asset.value(amount_wei)),
+      promise: unshield_promise(asset, asset.value(amount_wei), protocol_fee),
       ..Default::default()
    };
 
@@ -870,7 +878,11 @@ async fn unshield_via_paymaster(
       sponsored: true,
       ens_recipient: recipient_guard,
       authority: env.authority.clone(),
-      promise: unshield_promise(asset, asset.value(amount)),
+      promise: unshield_promise(
+         asset,
+         asset.value(amount),
+         unshield_params.fee.clone(),
+      ),
       ..Default::default()
    };
 

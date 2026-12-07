@@ -152,7 +152,11 @@ fn shortfall_bps(
    let promised = expected.f64() - allowed;
 
    if promised <= 0.0 {
-      return None;
+      // The fee the bargain allows has eaten the whole promise, so what was promised to arrive is
+      // nothing. "No answer" is how a ceiling gets bypassed — the gate reads an absent shortfall as a
+      // clean bill — so a measurement against a promise of zero is a total shortfall, not an
+      // unenforceable one.
+      return Some(u16::MAX);
    }
 
    let shortfall = (1.0 - (measured.f64() / promised)) * 10_000.0;

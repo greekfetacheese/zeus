@@ -16,7 +16,7 @@
 //! flows do not take it (D20), so the guarantee is "serialized against other agents" — which is what the
 //! autonomous mode needs.
 
-use super::audit::{AuditDecision, AuditEntry};
+use super::audit::{AuditDecision, AuditEntry, BroadcastPath};
 use super::env::AgentEnv;
 use super::intent::{Asset, Intent};
 use super::policy::{Decision, Denial, announce_denial, authorise, percent, precheck, vault_open};
@@ -1305,6 +1305,18 @@ fn record_done(
 
    entry.wallet = Some(call.wallet());
    entry.chain = Some(call.chain());
+
+   // Which lane an unshield went out on is part of what happened: a self-broadcast names the wallet
+   // to the recipient and the bundler one does not, so a record that left this out could not answer
+   // the one question the operation's privacy turns on.
+   if let ExecCall::Unshield(request) = call {
+      entry.broadcast = Some(if request.broadcast.self_broadcast {
+         BroadcastPath::SelfBroadcast
+      } else {
+         BroadcastPath::Bundler
+      });
+   }
+
    entry.decision = if profile.mode == ProfileMode::ConfirmEach {
       AuditDecision::Prompted
    } else {

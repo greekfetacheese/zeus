@@ -74,8 +74,9 @@ impl DiffProbe {
             (tokens, candidates)
          }
          // Nobody vetted the callee: the portfolio sweep is what catches a token moved by code the call did
-         // not name.
-         DiffWatch::Discovered => {
+         // not name. A pair the watch names is read beside it — the sweep answers what it can find, not
+         // what the caller already knows.
+         DiffWatch::Discovered { approvals: watched } => {
             let portfolio = ctx.get_portfolio(chain.id(), from);
 
             let tokens = collect_token_candidates(
@@ -84,7 +85,7 @@ impl DiffProbe {
                std::iter::empty(),
             );
 
-            let candidates = collect_approval_candidates(
+            let mut candidates = collect_approval_candidates(
                from,
                interact_to,
                &call_data,
@@ -92,6 +93,12 @@ impl DiffProbe {
                known_erc20.clone(),
                known_permit2.clone(),
             );
+
+            for candidate in watched {
+               if !candidates.contains(candidate) {
+                  candidates.push(*candidate);
+               }
+            }
 
             (tokens, candidates)
          }

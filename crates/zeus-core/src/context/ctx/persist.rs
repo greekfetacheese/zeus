@@ -373,13 +373,16 @@ impl ZeusCtx {
    ///
    /// Refuses while the store's saves are blocked, so a failed load never becomes a silent wipe.
    pub fn save_agent_profiles(&self) -> Result<(), anyhow::Error> {
+      // The vault key is read before the save lock: the lock orders the store's writers, and the vault
+      // is another lock altogether. Taking the two in one order here and the other in
+      // `load_agent_profiles` is an inversion waiting for a Settings edit to land while a load runs.
+      let key = self.read_vault(|vault| vault.wallet_state_key())?;
+
       // One save at a time, and the store read inside the lock: two edits made in one pass queue two
       // saves, each reading whatever the store holds when it runs. Without the lock the one that read the
       // older store can land last and undo the newer edit — a revoked credential switched back on, which
       // is exactly the thing this file is written to prevent.
       let _saving = agent_save_lock();
-
-      let key = self.read_vault(|vault| vault.wallet_state_key())?;
       let store = self.agent_profiles();
       store.save(&key)
    }
@@ -423,9 +426,11 @@ impl ZeusCtx {
    /// the same moment: two redb handles on one file race, the loser fails to open it, and the rows it was
    /// carrying are gone — the save that won has already rolled `meta.next` past them.
    pub fn save_agent_audit(&self) -> Result<(), anyhow::Error> {
-      let _saving = agent_save_lock();
-
+      // Same order as the profile save: the key first, then the save lock, so the lock never has to wait
+      // on the vault while another path waits on it.
       let key = self.read_vault(|vault| vault.wallet_state_key())?;
+
+      let _saving = agent_save_lock();
       self.agent_audit().save(&key)
    }
 
@@ -560,7 +565,14 @@ impl ZeusCtx {
       self.set_wallet_state(wallet_state);
       self.load_tx_db();
       self.load_security_settings()?;
-      self.load_bundler_url()?;
+
+      // The bundler URL is a preference, not part of the state the import just replaced: a file this
+      // key cannot open leaves the shipped default in memory (the same answer the unlock path gives)
+      // rather than aborting a reload whose vault, wallet state and cache are already swapped.
+      if let Err(e) = self.load_bundler_url() {
+         tracing::error!("Failed to load the bundler URL after the import: {e:?}");
+         self.write(|ctx| ctx.bundler_url = BundlerUrl::default());
+      }
 
       self.address_book().replace_from(&AddressBookHandle::default());
       self.ens_cache().clear();

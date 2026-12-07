@@ -53,8 +53,12 @@ pub enum TxPromise {
       amount: Amount,
       fee: Option<NumericValue>,
    },
-   /// An unshield: the same amount leaves the private balance, less any protocol fee already taken.
-   Unshield { amount: Amount },
+   /// An unshield: `amount` is what the caller asked to withdraw, and `fee` is Railgun's own cut of it —
+   /// taken before the withdrawal, so the recipient receives the two less the fee.
+   Unshield {
+      amount: Amount,
+      fee: Option<NumericValue>,
+   },
 }
 
 impl TxPromise {
@@ -65,9 +69,9 @@ impl TxPromise {
    pub fn output_currency(&self) -> &Currency {
       match self {
          Self::Swap { output, .. } | Self::Bridge { output, .. } => output,
-         Self::Transfer { amount } | Self::Shield { amount, .. } | Self::Unshield { amount } => {
-            &amount.currency
-         }
+         Self::Transfer { amount }
+         | Self::Shield { amount, .. }
+         | Self::Unshield { amount, .. } => &amount.currency,
       }
    }
 
@@ -75,9 +79,9 @@ impl TxPromise {
    pub fn expected_out(&self) -> &NumericValue {
       match self {
          Self::Swap { expected_out, .. } | Self::Bridge { expected_out, .. } => expected_out,
-         Self::Transfer { amount } | Self::Shield { amount, .. } | Self::Unshield { amount } => {
-            &amount.amount
-         }
+         Self::Transfer { amount }
+         | Self::Shield { amount, .. }
+         | Self::Unshield { amount, .. } => &amount.amount,
       }
    }
 
@@ -92,14 +96,16 @@ impl TxPromise {
       }
    }
 
-   /// The fee the bargain already allows: a bridge's own cut, or Railgun's on a shield.
+   /// The fee the bargain already allows: a bridge's own cut, or Railgun's on a shield or an unshield.
    ///
    /// The review takes it off the promise before comparing, so a flow that legitimately pays it is not
    /// read as arriving short — and a flow that arrives short *past* it still is. A bridge's fee is also
    /// bounded on its own, because it is stated as the difference the output already excludes.
    pub fn fee(&self) -> Option<&NumericValue> {
       match self {
-         Self::Bridge { fee, .. } | Self::Shield { fee, .. } => fee.as_ref(),
+         Self::Bridge { fee, .. } | Self::Shield { fee, .. } | Self::Unshield { fee, .. } => {
+            fee.as_ref()
+         }
          _ => None,
       }
    }
