@@ -889,7 +889,7 @@ impl RecipientSelectionWindow {
       ui.spacing_mut().item_spacing = vec2(0.0, theme.spacing.md);
       ui.spacing_mut().button_padding = theme.button_padding;
 
-      let visuals = theme.frame2_visuals();
+      let visuals = theme.frame1_visuals();
       let inner = theme.inner_margin;
       let corner = theme.corner_radius;
       let frame = Frame::new()
@@ -1007,7 +1007,7 @@ impl RecipientSelectionWindow {
       ui.spacing_mut().item_spacing = vec2(0.0, theme.spacing.md);
       ui.spacing_mut().button_padding = theme.button_padding;
 
-      let visuals = theme.frame2_visuals();
+      let visuals = theme.frame1_visuals();
       let inner = theme.inner_margin;
       let corner = theme.corner_radius;
       let frame = Frame::new()
@@ -1023,8 +1023,9 @@ impl RecipientSelectionWindow {
          .iter()
          .filter(|wallet| valid_wallet_search(wallet, privacy_mode, self.search_field.text()))
          .count();
+
+      let small = theme.typography.small;
       let large = theme.typography.large;
-      let normal = theme.typography.normal;
 
       let mut position = 0;
 
@@ -1054,8 +1055,8 @@ impl RecipientSelectionWindow {
          // copy button say the comma form a reader hears as one sentence.
          let drawn_name = wallet.name_with_source();
          let wallet_name = spoken_wallet_name(wallet);
-         let private = format!("Private ${:.10}", value.private.abbreviated());
-         let public = format!("Public ${:.10}", value.public.abbreviated());
+         let private = format!("Private ${:.4}", value.private.abbreviated());
+         let public = format!("Public ${:.4}", value.public.abbreviated());
          let (words, copy_description) = spoken_recipient(&wallet_name, &address_full);
          let name = format!("{words}, {private}, {public}");
 
@@ -1064,27 +1065,24 @@ impl RecipientSelectionWindow {
          let selected = is_picked(&self.recipient, &address_full, privacy_mode);
 
          let response = clickable_row(ui, frame, name, None, selected, |ui| {
-            let mut covered = Vec::new();
+            let mut covered = Vec::with_capacity(5);
 
             ui.set_width(ui.available_width());
-            // Values take their intrinsic width on the right so they never wrap;
-            // the name truncates in whatever is left.
+
             ui.horizontal(|ui| {
                ui.spacing_mut().item_spacing.x = theme.spacing.sm;
                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                   let totals = frame2.show(ui, |ui| {
-                     let mut ids = Vec::new();
+                     let mut ids = Vec::with_capacity(2);
 
-                     let text = RichText::new(&private).size(normal);
-                     let label =
-                        Label::new(text, None).wrap_mode(TextWrapMode::Extend).interactive(false);
+                     let text = RichText::new(&private).size(small);
+                     let label = Label::new(text, None).wrap().interactive(false);
                      ids.push(ui.add(label).id);
 
                      ui.separator();
 
-                     let text = RichText::new(&public).size(normal);
-                     let label =
-                        Label::new(text, None).wrap_mode(TextWrapMode::Extend).interactive(false);
+                     let text = RichText::new(&public).size(small);
+                     let label = Label::new(text, None).wrap().interactive(false);
                      ids.push(ui.add(label).id);
 
                      ids

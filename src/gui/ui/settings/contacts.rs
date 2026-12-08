@@ -722,7 +722,7 @@ impl ContactsUi {
    ) {
       let privacy_mode = ctx.privacy_mode;
 
-      let visuals = theme.frame2_visuals();
+      let visuals = theme.frame1_visuals();
       let inner = theme.inner_margin;
       let corner = theme.corner_radius;
       let frame = Frame::new()
