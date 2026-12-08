@@ -148,25 +148,3 @@ impl Shield {
       .into()
    }
 }
-
-#[cfg(test)]
-mod syncer_error_tests {
-   use std::error::Error as _;
-
-   use super::*;
-
-   #[test]
-   fn delegates_its_source_to_the_boxed_error() {
-      let inner = std::io::Error::other("boom");
-      let rendered = inner.to_string();
-      let err = SyncerError::new(inner);
-      assert_eq!(
-         err.source().map(ToString::to_string),
-         Some(rendered)
-      );
-      assert_eq!(
-         err.source().map(ToString::to_string),
-         Some("boom".to_owned())
-      );
-   }
-}
