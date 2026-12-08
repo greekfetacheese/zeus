@@ -35,6 +35,12 @@ const SEARCH_FIELD_WIDTH: f32 = 200.0;
 /// Height of a row that holds an input field, so everything on it centres on one line.
 const FIELD_ROW_HEIGHT: f32 = 40.0;
 
+/// Edge length of the currency icon a pair cell draws.
+///
+/// The row's height has to include it: a label measures the text line, so an icon counted at that
+/// leaves the row too short and the icon hangs into the card's bottom margin.
+const CURRENCY_ICON_SIZE: f32 = 32.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Version {
    /// The table's default filter: every pool version.
@@ -482,42 +488,55 @@ impl PoolsUi {
 
                      response.on_hover_cursor(CursorIcon::PointingHand);
 
-                     let pair = ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme.spacing.xs;
+                     // The icon is taller than the line its labels measure, so the pair is drawn in
+                     // a box of the icon's own height: the row then measures the icon, and every
+                     // column centres on that one band instead of on a text line the icon overflows.
+                     ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), CURRENCY_ICON_SIZE),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                           ui.set_min_height(CURRENCY_ICON_SIZE);
 
-                        let label0 = Label::new(
-                           RichText::new(&row.token0).size(theme.typography.normal),
-                           Some(row.icon0.clone()),
-                        )
-                        .image_on_left()
-                        .interactive(false);
+                           let (token0, slash, token1) = ui
+                              .horizontal(|ui| {
+                                 ui.spacing_mut().item_spacing.x = theme.spacing.xs;
 
-                        let label1 = Label::new(
-                           RichText::new(&row.token1).size(theme.typography.normal),
-                           Some(row.icon1.clone()),
-                        )
-                        .image_on_left()
-                        .interactive(false);
+                                 let label0 = Label::new(
+                                    RichText::new(&row.token0).size(theme.typography.normal),
+                                    Some(row.icon0.clone()),
+                                 )
+                                 .image_on_left()
+                                 .interactive(false);
 
-                        let token0 = ui.add(label0);
-                        let slash = ui.add(
-                           Label::new(
-                              RichText::new("/").size(theme.typography.normal),
-                              None,
-                           )
-                           .interactive(false),
-                        );
-                        let token1 = ui.add(label1);
+                                 let label1 = Label::new(
+                                    RichText::new(&row.token1).size(theme.typography.normal),
+                                    Some(row.icon1.clone()),
+                                 )
+                                 .image_on_left()
+                                 .interactive(false);
 
-                        (token0.id, slash.id, token1.id)
-                     });
+                                 let token0 = ui.add(label0);
+                                 let slash = ui.add(
+                                    Label::new(
+                                       RichText::new("/").size(theme.typography.normal),
+                                       None,
+                                    )
+                                    .interactive(false),
+                                 );
+                                 let token1 = ui.add(label1);
 
-                     // The cell draws the pair as three separate words, which reads as three
-                     // unrelated items: the row's own node says the pair once, so the pieces leave
-                     // the tree.
-                     for id in [pair.inner.0, pair.inner.1, pair.inner.2] {
-                        ui.ctx().accesskit_node_builder(id, |node| node.set_hidden());
-                     }
+                                 (token0.id, slash.id, token1.id)
+                              })
+                              .inner;
+
+                           // The cell draws the pair as three separate words, which reads as three
+                           // unrelated items: the row's own node says the pair once, so the pieces
+                           // leave the tree.
+                           for id in [token0, slash, token1] {
+                              ui.ctx().accesskit_node_builder(id, |node| node.set_hidden());
+                           }
+                        },
+                     );
                   });
 
                   r.cell(|ui| {
