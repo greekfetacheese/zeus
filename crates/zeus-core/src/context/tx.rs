@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use alloy_consensus::TxType;
 use anyhow::anyhow;
@@ -14,7 +13,6 @@ use zeus_eth::{
 
 use crate::agent::AgentProfileId;
 use crate::clear_signing::ClearDisplay;
-use crate::context::MutexHandle;
 use crate::persisted::{PersistedFile, ensure_data_dir, file_path};
 use crate::platform::TimeStamp;
 use crate::platform::fs::restrict_file_to_owner;
@@ -43,19 +41,11 @@ pub struct TxDBInner {
 }
 
 #[derive(Clone)]
-pub struct TxDBHandle(MutexHandle<TxDBInner>);
+pub struct TxDBHandle(Arc<Mutex<TxDBInner>>);
 
 impl Default for TxDBHandle {
    fn default() -> Self {
       Self::new()
-   }
-}
-
-impl Deref for TxDBHandle {
-   type Target = MutexHandle<TxDBInner>;
-
-   fn deref(&self) -> &Self::Target {
-      &self.0
    }
 }
 
@@ -74,19 +64,19 @@ impl<'de> Deserialize<'de> for TxDBHandle {
       D: Deserializer<'de>,
    {
       let db = TransactionsDB::deserialize(deserializer)?;
-      Ok(Self(MutexHandle::new(TxDBInner {
+      Ok(Self(Arc::new(Mutex::new(TxDBInner {
          db,
          store: None,
-      })))
+      }))))
    }
 }
 
 impl TxDBHandle {
    pub fn new() -> Self {
-      Self(MutexHandle::new(TxDBInner {
+      Self(Arc::new(Mutex::new(TxDBInner {
          db: TransactionsDB::new(),
          store: None,
-      }))
+      })))
    }
 
    pub fn dir() -> Result<PathBuf, anyhow::Error> {
@@ -94,11 +84,11 @@ impl TxDBHandle {
    }
 
    pub fn read<R>(&self, reader: impl FnOnce(&TransactionsDB) -> R) -> R {
-      self.0.read(|inner| reader(&inner.db))
+      reader(&self.0.lock().expect("TxDBHandle is poisoned").db)
    }
 
    pub fn write<R>(&self, writer: impl FnOnce(&mut TransactionsDB) -> R) -> R {
-      self.0.write(|inner| writer(&mut inner.db))
+      writer(&mut self.0.lock().expect("TxDBHandle is poisoned").db)
    }
 
    /// Open `tx_history.db`, creating it if needed, and load every owner list.
@@ -133,10 +123,10 @@ impl TxDBHandle {
       };
       let db = load_all(&store)?;
 
-      Ok(Self(MutexHandle::new(TxDBInner {
+      Ok(Self(Arc::new(Mutex::new(TxDBInner {
          db,
          store: Some(store),
-      })))
+      }))))
    }
 
    /// Merge txs still embedded in WalletState. Returns true if anything was imported.
@@ -146,14 +136,14 @@ impl TxDBHandle {
          return Ok(false);
       }
 
-      self.0.write(|inner| {
-         for ((chain, owner), txs) in legacy_map {
-            let entry = inner.db.txs.entry((chain, owner)).or_default();
-            merge_by_hash(entry, txs);
-            persist_owner(inner, chain, owner)?;
-         }
-         Ok(true)
-      })
+      let mut inner = self.0.lock().expect("TxDBHandle is poisoned");
+      let inner = &mut *inner;
+      for ((chain, owner), txs) in legacy_map {
+         let entry = inner.db.txs.entry((chain, owner)).or_default();
+         merge_by_hash(entry, txs);
+         persist_owner(inner, chain, owner)?;
+      }
+      Ok(true)
    }
 
    pub fn add_tx(
@@ -162,10 +152,10 @@ impl TxDBHandle {
       owner: Address,
       tx: TransactionRich,
    ) -> Result<(), anyhow::Error> {
-      self.0.write(|inner| {
-         inner.db.add_tx(chain, owner, tx)?;
-         persist_owner(inner, chain, owner)
-      })
+      let mut inner = self.0.lock().expect("TxDBHandle is poisoned");
+      let inner = &mut *inner;
+      inner.db.add_tx(chain, owner, tx)?;
+      persist_owner(inner, chain, owner)
    }
 
    pub fn get_txs(&self, chain: u64, owner: Address) -> Option<Vec<TransactionRich>> {
@@ -205,22 +195,22 @@ impl TxDBHandle {
 
    /// Drop tx histories whose owner is not in `wallets`. Returns how many entries were removed.
    pub fn retain_wallets(&self, wallets: &HashSet<Address>) -> usize {
-      self.0.write(|inner| {
-         let before_keys: Vec<(u64, Address)> = inner.db.txs.keys().copied().collect();
-         let removed = inner.db.retain_wallets(wallets);
-         if removed == 0 {
-            return 0;
+      let mut inner = self.0.lock().expect("TxDBHandle is poisoned");
+      let inner = &mut *inner;
+      let before_keys: Vec<(u64, Address)> = inner.db.txs.keys().copied().collect();
+      let removed = inner.db.retain_wallets(wallets);
+      if removed == 0 {
+         return 0;
+      }
+      for (chain, owner) in before_keys {
+         if wallets.contains(&owner) {
+            continue;
          }
-         for (chain, owner) in before_keys {
-            if wallets.contains(&owner) {
-               continue;
-            }
-            if let Err(e) = delete_owner(inner, chain, owner) {
-               tracing::error!("Failed to delete tx history on chain {chain}: {e}");
-            }
+         if let Err(e) = delete_owner(inner, chain, owner) {
+            tracing::error!("Failed to delete tx history on chain {chain}: {e}");
          }
-         removed
-      })
+      }
+      removed
    }
 }
 

@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +12,7 @@ use zeus_eth::amm::uniswap::UniswapV4Pool;
 
 use crate::assets;
 use crate::context::{
-   CurrencyDB, RwLockHandle,
+   CurrencyDB,
    pool_store::{POOL_DB_FORMAT, PoolDbMeta, PoolStore, V4PoolRecord},
 };
 use crate::persisted::ensure_data_dir;
@@ -131,25 +130,27 @@ impl PoolID {
 
 /// Thread-safe handle to the [PoolManager]
 #[derive(Clone, Serialize, Deserialize)]
-pub struct PoolManagerHandle(RwLockHandle<PoolManager>);
+pub struct PoolManagerHandle(Arc<RwLock<PoolManager>>);
 
 impl Default for PoolManagerHandle {
    fn default() -> Self {
-      Self(RwLockHandle::new(PoolManager::default()))
-   }
-}
-
-impl Deref for PoolManagerHandle {
-   type Target = RwLockHandle<PoolManager>;
-
-   fn deref(&self) -> &Self::Target {
-      &self.0
+      Self::new(PoolManager::default())
    }
 }
 
 impl PoolManagerHandle {
    pub fn new(pool_manager: PoolManager) -> Self {
-      Self(RwLockHandle::new(pool_manager))
+      Self(Arc::new(RwLock::new(pool_manager)))
+   }
+
+   /// Shared access to the pool manager
+   pub fn read<R>(&self, reader: impl FnOnce(&PoolManager) -> R) -> R {
+      reader(&self.0.read().expect("PoolManagerHandle is poisoned"))
+   }
+
+   /// Exclusive mutable access to the pool manager
+   pub fn write<R>(&self, writer: impl FnOnce(&mut PoolManager) -> R) -> R {
+      writer(&mut self.0.write().expect("PoolManagerHandle is poisoned"))
    }
 
    /// Serialize the [PoolManager] to a JSON string

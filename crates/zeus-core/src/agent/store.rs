@@ -1,6 +1,6 @@
 //! The sealed store for every agent profile on this machine: `data/agent_profiles.data`.
 //!
-//! Shaped like `crate::context::AddressBookHandle`: a `RwLockHandle` with the lock kept private, its own
+//! Shaped like `crate::context::AddressBookHandle`: an `Arc<RwLock>` with the lock kept private, its own
 //! AAD, `write_private_atomic` on the way out, and a load failure that blocks the next save rather than
 //! let an in-memory default replace bytes that did not read.
 //!
@@ -10,12 +10,12 @@
 
 use super::profile::{AgentProfile, AgentProfileId};
 use crate::WalletStateKey;
-use crate::context::RwLockHandle;
 use crate::persisted::{PersistedFile, ensure_data_dir, file_path};
 use crate::platform::fs::write_private_atomic;
 use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, RwLock};
 use zeus_eth::alloy_primitives::Address;
 
 /// Its own AAD: a shared one is a silent mismatched read across stores.
@@ -35,7 +35,7 @@ struct AgentProfiles {
 
 /// Every agent profile and its grant, held behind a lock and sealed on disk.
 #[derive(Clone)]
-pub struct AgentProfileStore(RwLockHandle<AgentProfiles>);
+pub struct AgentProfileStore(Arc<RwLock<AgentProfiles>>);
 
 impl Default for AgentProfileStore {
    fn default() -> Self {
@@ -45,15 +45,15 @@ impl Default for AgentProfileStore {
 
 impl AgentProfileStore {
    fn new(profiles: AgentProfiles) -> Self {
-      Self(RwLockHandle::new(profiles))
+      Self(Arc::new(RwLock::new(profiles)))
    }
 
    fn read<R>(&self, reader: impl FnOnce(&AgentProfiles) -> R) -> R {
-      self.0.read(reader)
+      reader(&self.0.read().expect("AgentProfileStore is poisoned"))
    }
 
    fn write<R>(&self, writer: impl FnOnce(&mut AgentProfiles) -> R) -> R {
-      self.0.write(writer)
+      writer(&mut self.0.write().expect("AgentProfileStore is poisoned"))
    }
 
    pub fn dir() -> Result<std::path::PathBuf, anyhow::Error> {

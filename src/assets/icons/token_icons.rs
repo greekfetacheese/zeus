@@ -1,24 +1,24 @@
 use super::disk;
 use super::load_image;
-use crate::core::context::handle::RwLockHandle;
 use eframe::egui::Context;
 use eframe::egui::TextureHandle;
 use eframe::egui::epaint::textures::TextureOptions;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::RwLock;
 use zeus_eth::ERC20Token;
 use zeus_eth::alloy_primitives::Address;
 use zeus_eth::types::ChainId;
 
 pub struct TokenIcons {
-   icons_x32: RwLockHandle<HashMap<(Address, u64), TextureHandle>>,
+   icons_x32: RwLock<HashMap<(Address, u64), TextureHandle>>,
    /// Raw compressed 32×32 icon PNG bytes. Kept for lazy loading to avoid
    /// decompressing and uploading all textures at startup.
-   icon_data: RwLockHandle<HashMap<(Address, u64), Vec<u8>>>,
+   icon_data: RwLock<HashMap<(Address, u64), Vec<u8>>>,
    /// In-flight SmolDapp downloads so we don't spawn duplicates.
-   in_flight: RwLockHandle<HashSet<(Address, u64)>>,
+   in_flight: RwLock<HashSet<(Address, u64)>>,
    /// 404s this session — don't retry until restart.
-   failed: RwLockHandle<HashSet<(Address, u64)>>,
+   failed: RwLock<HashSet<(Address, u64)>>,
    egui_ctx: Context,
    pub erc20_x32: TextureHandle,
    pub bep20_x32: TextureHandle,
@@ -36,10 +36,10 @@ impl Default for TokenIcons {
       let bep20_x32 = ctx.load_texture("bep20_x32", bep20_x32, texture_options);
 
       Self {
-         icons_x32: RwLockHandle::new(HashMap::new()),
-         icon_data: RwLockHandle::new(HashMap::new()),
-         in_flight: RwLockHandle::new(HashSet::new()),
-         failed: RwLockHandle::new(HashSet::new()),
+         icons_x32: RwLock::new(HashMap::new()),
+         icon_data: RwLock::new(HashMap::new()),
+         in_flight: RwLock::new(HashSet::new()),
+         failed: RwLock::new(HashSet::new()),
          egui_ctx: ctx,
          erc20_x32,
          bep20_x32,
@@ -92,10 +92,10 @@ impl TokenIcons {
       let bep20_x32 = ctx.load_texture("bep20_x32", bep20_x32, texture_options);
 
       Ok(Self {
-         icons_x32: RwLockHandle::new(HashMap::new()),
-         icon_data: RwLockHandle::new(icon_bytes),
-         in_flight: RwLockHandle::new(HashSet::new()),
-         failed: RwLockHandle::new(HashSet::new()),
+         icons_x32: RwLock::new(HashMap::new()),
+         icon_data: RwLock::new(icon_bytes),
+         in_flight: RwLock::new(HashSet::new()),
+         failed: RwLock::new(HashSet::new()),
          egui_ctx: ctx.clone(),
          erc20_x32,
          bep20_x32,
@@ -104,19 +104,19 @@ impl TokenIcons {
 
    /// Get or lazily load the 32x32 texture for a token.
    pub(super) fn get_or_load_x32(&self, key: &(Address, u64)) -> Option<TextureHandle> {
-      if let Some(handle) = self.icons_x32.read(|map| map.get(key).cloned()) {
-         return Some(handle);
+      if let Some(handle) = self.icons_x32.read().unwrap().get(key) {
+         return Some(handle.clone());
       }
 
       // Load from raw data (decompress + upload only when first used in UI)
-      let data_x32 = self.icon_data.read(|icon_data| icon_data.get(key).cloned());
+      let data_x32 = self.icon_data.read().unwrap().get(key).cloned();
 
       if let Some(data_x32) = data_x32 {
          match load_image(&data_x32) {
             Ok(img) => {
                let name = format!("token32_{}", key.0);
                let handle = self.egui_ctx.load_texture(name, img, TextureOptions::default());
-               self.icons_x32.write(|map| map.insert(*key, handle.clone()));
+               self.icons_x32.write().unwrap().insert(*key, handle.clone());
                return Some(handle);
             }
             Err(_e) => {
@@ -133,17 +133,17 @@ impl TokenIcons {
    }
 
    pub fn has_icon(&self, address: Address, chain_id: u64) -> bool {
-      self.icon_data.read(|icon_data| icon_data.contains_key(&(address, chain_id)))
+      self.icon_data.read().unwrap().contains_key(&(address, chain_id))
    }
 
    pub fn insert_icon(&self, address: Address, chain_id: u64, x32: Vec<u8>) {
-      self.icon_data.write(|icon_data| icon_data.insert((address, chain_id), x32));
+      self.icon_data.write().unwrap().insert((address, chain_id), x32);
    }
 
    pub fn remove_icon(&self, address: Address, chain_id: u64) {
       let key = (address, chain_id);
-      self.icon_data.write(|icon_data| icon_data.remove(&key));
-      self.icons_x32.write(|icons_x32| icons_x32.remove(&key));
+      self.icon_data.write().unwrap().remove(&key);
+      self.icons_x32.write().unwrap().remove(&key);
    }
 
    /// Put back the art the app shows with no user choice.
@@ -157,7 +157,7 @@ impl TokenIcons {
       };
 
       let key = (address, chain_id);
-      self.icons_x32.write(|icons_x32| icons_x32.remove(&key));
+      self.icons_x32.write().unwrap().remove(&key);
       self.insert_icon(address, chain_id, png.to_vec());
       true
    }
@@ -169,17 +169,17 @@ impl TokenIcons {
       if self.has_icon(address, chain_id) {
          return false;
       }
-      if self.failed.read(|failed| failed.contains(&key)) {
+      if self.failed.read().unwrap().contains(&key) {
          return false;
       }
-      self.in_flight.write(|in_flight| in_flight.insert(key))
+      self.in_flight.write().unwrap().insert(key)
    }
 
    pub fn finish_fetch(&self, address: Address, chain_id: u64, not_found: bool) {
       let key = (address, chain_id);
-      self.in_flight.write(|in_flight| in_flight.remove(&key));
+      self.in_flight.write().unwrap().remove(&key);
       if not_found {
-         self.failed.write(|failed| failed.insert(key));
+         self.failed.write().unwrap().insert(key);
       }
    }
 }

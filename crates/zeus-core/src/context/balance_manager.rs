@@ -1,10 +1,8 @@
 use crate::ZeusCtx;
-use crate::context::RwLockHandle;
 use crate::serde_hashmap;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use tokio::{sync::Semaphore, time::sleep};
 use zeus_eth::{
@@ -19,25 +17,25 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct BalanceManagerHandle(RwLockHandle<BalanceManager>);
+pub struct BalanceManagerHandle(Arc<RwLock<BalanceManager>>);
 
 impl Default for BalanceManagerHandle {
    fn default() -> Self {
-      Self(RwLockHandle::new(BalanceManager::default()))
-   }
-}
-
-impl Deref for BalanceManagerHandle {
-   type Target = RwLockHandle<BalanceManager>;
-
-   fn deref(&self) -> &Self::Target {
-      &self.0
+      Self::new(BalanceManager::default())
    }
 }
 
 impl BalanceManagerHandle {
    pub fn new(balance_manager: BalanceManager) -> Self {
-      Self(RwLockHandle::new(balance_manager))
+      Self(Arc::new(RwLock::new(balance_manager)))
+   }
+
+   pub fn read<R>(&self, reader: impl FnOnce(&BalanceManager) -> R) -> R {
+      reader(&self.0.read().expect("BalanceManagerHandle is poisoned"))
+   }
+
+   pub fn write<R>(&self, writer: impl FnOnce(&mut BalanceManager) -> R) -> R {
+      writer(&mut self.0.write().expect("BalanceManagerHandle is poisoned"))
    }
 
    pub fn reset_default_settings(&self) {

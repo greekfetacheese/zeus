@@ -7,16 +7,14 @@
 //! it points at, so a persisted ENS label can outlive the name. They go to [`super::EnsCache`],
 //! which is never written to disk.
 
-use crate::context::RwLockHandle;
 use crate::persisted::{PersistedFile, ensure_data_dir, file_path};
 use crate::platform::fs::write_private_atomic;
 use crate::types::Contact;
 use crate::{WalletInfo, WalletStateKey, serde_hashmap};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use zeus_eth::{alloy_primitives::Address, types::SUPPORTED_CHAINS, utils::address_book};
 use zeus_railgun::ChainConfig;
 
@@ -37,7 +35,7 @@ pub struct AddressBook {
 }
 
 #[derive(Clone)]
-pub struct AddressBookHandle(RwLockHandle<AddressBook>);
+pub struct AddressBookHandle(Arc<RwLock<AddressBook>>);
 
 impl Default for AddressBookHandle {
    fn default() -> Self {
@@ -45,17 +43,17 @@ impl Default for AddressBookHandle {
    }
 }
 
-impl Deref for AddressBookHandle {
-   type Target = RwLockHandle<AddressBook>;
-
-   fn deref(&self) -> &Self::Target {
-      &self.0
-   }
-}
-
 impl AddressBookHandle {
    pub fn new(inner: AddressBook) -> Self {
-      Self(RwLockHandle::new(inner))
+      Self(Arc::new(RwLock::new(inner)))
+   }
+
+   pub fn read<R>(&self, reader: impl FnOnce(&AddressBook) -> R) -> R {
+      reader(&self.0.read().expect("AddressBookHandle is poisoned"))
+   }
+
+   pub fn write<R>(&self, writer: impl FnOnce(&mut AddressBook) -> R) -> R {
+      writer(&mut self.0.write().expect("AddressBookHandle is poisoned"))
    }
 
    pub fn dir() -> Result<std::path::PathBuf, anyhow::Error> {

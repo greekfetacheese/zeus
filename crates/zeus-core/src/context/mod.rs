@@ -6,7 +6,6 @@ pub mod ctx;
 pub mod currencies;
 pub mod discovered_wallets;
 pub mod ens_cache;
-pub mod handle;
 pub mod nft;
 pub mod pool_manager;
 pub(crate) mod pool_store;
@@ -20,7 +19,6 @@ pub use approval_manager::ApprovalManagerHandle;
 pub use balance_manager::BalanceManagerHandle;
 pub use discovered_wallets::DiscoveredWallets;
 pub use ens_cache::EnsCache;
-pub use handle::{MutexHandle, RwLockHandle};
 pub use portfolio::{PortfolioDB, WalletPortfolio, WalletValue};
 pub use tx::TxDBHandle;
 

@@ -1,10 +1,9 @@
-use crate::context::RwLockHandle;
 use crate::platform::TimeStamp;
 use crate::serde_hashmap;
 use crate::{DecodedEvent, NftApproveParams, PermitParams, TokenApproveParams, TransactionRich};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
+use std::sync::{Arc, RwLock};
 use zeus_eth::alloy_primitives::{Address, U256};
 use zeus_eth::utils::NumericValue;
 
@@ -22,7 +21,7 @@ pub type PermitApprovals = HashMap<(u64, Address, Address, Address), PermitParam
 pub type NftApprovals = HashMap<(u64, Address, Address, Option<U256>, Address), NftApproveParams>;
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct ApprovalManagerHandle(RwLockHandle<ApprovalManager>);
+pub struct ApprovalManagerHandle(Arc<RwLock<ApprovalManager>>);
 
 impl Default for ApprovalManagerHandle {
    fn default() -> Self {
@@ -30,17 +29,17 @@ impl Default for ApprovalManagerHandle {
    }
 }
 
-impl Deref for ApprovalManagerHandle {
-   type Target = RwLockHandle<ApprovalManager>;
-
-   fn deref(&self) -> &Self::Target {
-      &self.0
-   }
-}
-
 impl ApprovalManagerHandle {
    pub fn new() -> Self {
-      Self(RwLockHandle::new(ApprovalManager::new()))
+      Self(Arc::new(RwLock::new(ApprovalManager::new())))
+   }
+
+   pub fn read<R>(&self, reader: impl FnOnce(&ApprovalManager) -> R) -> R {
+      reader(&self.0.read().expect("ApprovalManagerHandle is poisoned"))
+   }
+
+   pub fn write<R>(&self, writer: impl FnOnce(&mut ApprovalManager) -> R) -> R {
+      writer(&mut self.0.write().expect("ApprovalManagerHandle is poisoned"))
    }
 
    /// Extract ERC20 / Permit2 approvals from a rich tx and store the latest state.

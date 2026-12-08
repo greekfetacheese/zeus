@@ -16,7 +16,6 @@
 use super::policy::Decision;
 use super::profile::{AgentProfile, AgentProfileId};
 use crate::WalletStateKey;
-use crate::context::RwLockHandle;
 use crate::persisted::{PersistedFile, ensure_data_dir, file_path};
 use crate::platform::fs::restrict_file_to_owner;
 use anyhow::{anyhow, bail};
@@ -24,6 +23,7 @@ use redb::{Database as RedbInner, Durability, ReadableDatabase, ReadableTable, T
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::{Arc, RwLock};
 use zeus_eth::alloy_primitives::{Address, B256};
 
 /// How many entries the ring keeps before the oldest falls off.
@@ -221,7 +221,7 @@ pub struct Recent {
 
 /// Every agent action this machine recorded, held behind a lock and written to `data/agent_audit.data`.
 #[derive(Clone)]
-pub struct AgentAuditLog(RwLockHandle<AgentAudit>);
+pub struct AgentAuditLog(Arc<RwLock<AgentAudit>>);
 
 impl Default for AgentAuditLog {
    fn default() -> Self {
@@ -231,15 +231,15 @@ impl Default for AgentAuditLog {
 
 impl AgentAuditLog {
    fn new(audit: AgentAudit) -> Self {
-      Self(RwLockHandle::new(audit))
+      Self(Arc::new(RwLock::new(audit)))
    }
 
    fn read<R>(&self, reader: impl FnOnce(&AgentAudit) -> R) -> R {
-      self.0.read(reader)
+      reader(&self.0.read().expect("AgentAuditLog is poisoned"))
    }
 
    fn write<R>(&self, writer: impl FnOnce(&mut AgentAudit) -> R) -> R {
-      self.0.write(writer)
+      writer(&mut self.0.write().expect("AgentAuditLog is poisoned"))
    }
 
    pub fn dir() -> Result<std::path::PathBuf, anyhow::Error> {

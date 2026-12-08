@@ -1,13 +1,13 @@
 use super::NftKey;
 use super::disk;
 use super::load_image;
-use crate::core::context::handle::RwLockHandle;
 use eframe::egui::Context;
 use eframe::egui::TextureHandle;
 use eframe::egui::epaint::textures::TextureOptions;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::sync::RwLock;
 use zeus_eth::alloy_primitives::Address;
 use zeus_eth::alloy_primitives::U256;
 
@@ -73,19 +73,19 @@ const MAX_ART_BYTES: usize = 64 * 1024 * 1024;
 /// alone would give every token in a collection the first token's picture. Unlike token icons there
 /// is no baked-in set: every NFT image comes from the chain or not at all.
 pub struct NftIcons {
-   icons_x64: RwLockHandle<HashMap<NftKey, TextureHandle>>,
-   icons_x250: RwLockHandle<HashMap<NftKey, TextureHandle>>,
+   icons_x64: RwLock<HashMap<NftKey, TextureHandle>>,
+   icons_x250: RwLock<HashMap<NftKey, TextureHandle>>,
    /// Raw PNG bytes. Kept so textures are decompressed and uploaded only when a view asks.
-   icon_data: RwLockHandle<HashMap<NftKey, NftIconData>>,
+   icon_data: RwLock<HashMap<NftKey, NftIconData>>,
    /// The same keys, oldest touched first, so [`NftIcons::evict_art`] knows what to drop.
    ///
    /// Touched on insert rather than on every read: art is fetched in the order it is looked at, so the
    /// two orders agree without taking a write lock on the frame path.
-   art_order: RwLockHandle<VecDeque<NftKey>>,
+   art_order: RwLock<VecDeque<NftKey>>,
    /// In-flight downloads, so two views asking at once do not fetch twice.
-   in_flight: RwLockHandle<HashSet<NftKey>>,
+   in_flight: RwLock<HashSet<NftKey>>,
    /// Tokens whose image was missing this session — don't retry until restart.
-   failed: RwLockHandle<HashSet<NftKey>>,
+   failed: RwLock<HashSet<NftKey>>,
    egui_ctx: Context,
    /// Shown when a token has no image, or its download has not finished yet.
    pub placeholder: TextureHandle,
@@ -118,12 +118,12 @@ impl NftIcons {
       }
 
       let icons = Self {
-         icons_x64: RwLockHandle::new(HashMap::new()),
-         icons_x250: RwLockHandle::new(HashMap::new()),
-         icon_data: RwLockHandle::new(icon_data),
-         art_order: RwLockHandle::new(art_order),
-         in_flight: RwLockHandle::new(HashSet::new()),
-         failed: RwLockHandle::new(HashSet::new()),
+         icons_x64: RwLock::new(HashMap::new()),
+         icons_x250: RwLock::new(HashMap::new()),
+         icon_data: RwLock::new(icon_data),
+         art_order: RwLock::new(art_order),
+         in_flight: RwLock::new(HashSet::new()),
+         failed: RwLock::new(HashSet::new()),
          egui_ctx: ctx.clone(),
          placeholder,
       };
@@ -146,38 +146,36 @@ impl NftIcons {
          &self.icons_x64
       };
 
-      if let Some(handle) = cache.read(|cache| cache.get(key).cloned()) {
-         return Some(handle);
+      if let Some(handle) = cache.read().unwrap().get(key) {
+         return Some(handle.clone());
       }
 
       // The `None` for "no art for this key" is decided here, outside the lock.
-      let bytes = self.icon_data.read(|icon_data| {
-         icon_data.get(key).map(|data| {
-            let (preferred, other) = if large {
-               (&data.x250, &data.x64)
-            } else {
-               (&data.x64, &data.x250)
-            };
-            if preferred.is_empty() {
-               other.clone()
-            } else {
-               preferred.clone()
-            }
-         })
+      let preferred = self.icon_data.read().unwrap().get(key).map(|data| {
+         let (preferred, other) = if large {
+            (&data.x250, &data.x64)
+         } else {
+            (&data.x64, &data.x250)
+         };
+         if preferred.is_empty() {
+            other.clone()
+         } else {
+            preferred.clone()
+         }
       });
 
-      let bytes = bytes?;
+      let preferred = preferred?;
 
-      if bytes.is_empty() {
+      if preferred.is_empty() {
          return None;
       }
 
-      match load_image(&bytes) {
+      match load_image(&preferred) {
          Ok(image) => {
             let size = if large { 250 } else { 64 };
             let name = format!("nft{}_{}_{}_{}", size, key.0, key.1, key.2);
             let handle = self.egui_ctx.load_texture(name, image, TextureOptions::default());
-            cache.write(|cache| cache.insert(*key, handle.clone()));
+            cache.write().unwrap().insert(*key, handle.clone());
             Some(handle)
          }
          Err(_e) => {
@@ -189,9 +187,7 @@ impl NftIcons {
    }
 
    pub fn has_icon(&self, key: &NftKey) -> bool {
-      self
-         .icon_data
-         .read(|icon_data| icon_data.get(key).is_some_and(|data| !data.is_empty()))
+      self.icon_data.read().unwrap().get(key).is_some_and(|data| !data.is_empty())
    }
 
    /// A token id of `collection` that has art cached, if any. Lowest id wins, so the choice is stable
@@ -204,13 +200,14 @@ impl NftIcons {
       chain_id: u64,
       collection: Address,
    ) -> Option<U256> {
-      self.icon_data.read(|icon_data| {
-         icon_data
-            .iter()
-            .filter(|(key, data)| key.0 == collection && key.1 == chain_id && !data.is_empty())
-            .map(|(key, _)| key.2)
-            .min()
-      })
+      self
+         .icon_data
+         .read()
+         .unwrap()
+         .iter()
+         .filter(|(key, data)| key.0 == collection && key.1 == chain_id && !data.is_empty())
+         .map(|(key, _)| key.2)
+         .min()
    }
 
    /// Whether this token still needs a download attempt.
@@ -220,24 +217,23 @@ impl NftIcons {
    /// nothing left to do. Both callers are off the frame path.
    pub fn needs_fetch(&self, key: &NftKey) -> bool {
       !self.hydrate(key)
-         && !self.in_flight.read(|in_flight| in_flight.contains(key))
-         && !self.failed.read(|failed| failed.contains(key))
+         && !self.in_flight.read().unwrap().contains(key)
+         && !self.failed.read().unwrap().contains(key)
    }
 
    pub fn insert_icon(&self, key: NftKey, data: NftIconData) {
-      self.icon_data.write(|icon_data| icon_data.insert(key, data));
+      self.icon_data.write().unwrap().insert(key, data);
       self.touch(&key);
       self.evict_art();
    }
 
    /// Record `key` as the most recently touched, without duplicating it in the order list.
    fn touch(&self, key: &NftKey) {
-      self.art_order.write(|order| {
-         if let Some(at) = order.iter().position(|existing| existing == key) {
-            order.remove(at);
-         }
-         order.push_back(*key);
-      });
+      let mut order = self.art_order.write().unwrap();
+      if let Some(at) = order.iter().position(|existing| existing == key) {
+         order.remove(at);
+      }
+      order.push_back(*key);
    }
 
    /// Keep the in-memory copy inside its budget, dropping the least recently touched art first.
@@ -246,19 +242,17 @@ impl NftIcons {
    /// an eviction costs a file read rather than a download. A stale purge or a failed fetch may already
    /// have removed a key from the map, in which case its place in the order list is simply skipped.
    fn evict_art(&self) {
-      self.art_order.write(|order| {
-         self.icon_data.write(|cache| {
-            while cache.len() > MAX_ART_ENTRIES || art_bytes(cache) > MAX_ART_BYTES {
-               let Some(oldest) = order.pop_front() else {
-                  break;
-               };
-               if cache.remove(&oldest).is_some() {
-                  self.icons_x64.write(|icons_x64| icons_x64.remove(&oldest));
-                  self.icons_x250.write(|icons_x250| icons_x250.remove(&oldest));
-               }
-            }
-         });
-      });
+      let mut order = self.art_order.write().unwrap();
+      let mut cache = self.icon_data.write().unwrap();
+      while cache.len() > MAX_ART_ENTRIES || art_bytes(&cache) > MAX_ART_BYTES {
+         let Some(oldest) = order.pop_front() else {
+            break;
+         };
+         if cache.remove(&oldest).is_some() {
+            self.icons_x64.write().unwrap().remove(&oldest);
+            self.icons_x250.write().unwrap().remove(&oldest);
+         }
+      }
    }
 
    /// Bring art that is on disk but not in memory back into memory. `true` when there is art now.
@@ -293,9 +287,8 @@ impl NftIcons {
          return;
       };
 
-      let Some(stored) =
-         self.icon_data.read(|cache| cache.get(key).map(|data| data.source_uri.clone()))
-      else {
+      let stored = self.icon_data.read().unwrap().get(key).map(|data| data.source_uri.clone());
+      let Some(stored) = stored else {
          return;
       };
 
@@ -314,7 +307,7 @@ impl NftIcons {
             }
             // The re-fetch is a real download, so it starts from a clean slate rather than the session's
             // "already tried and missing" set.
-            self.failed.write(|failed| failed.remove(key));
+            self.failed.write().unwrap().remove(key);
          }
          None => {
             if let Err(_e) = disk::save_nft_icon_source(key.1, key.0, key.2, current) {
@@ -325,19 +318,17 @@ impl NftIcons {
                );
                return;
             }
-            self.icon_data.write(|icon_data| {
-               if let Some(data) = icon_data.get_mut(key) {
-                  data.source_uri = Some(current.to_string());
-               }
-            });
+            if let Some(data) = self.icon_data.write().unwrap().get_mut(key) {
+               data.source_uri = Some(current.to_string());
+            }
          }
       }
    }
 
    pub fn remove_icon(&self, key: &NftKey) {
-      self.icon_data.write(|icon_data| icon_data.remove(key));
-      self.icons_x64.write(|icons_x64| icons_x64.remove(key));
-      self.icons_x250.write(|icons_x250| icons_x250.remove(key));
+      self.icon_data.write().unwrap().remove(key);
+      self.icons_x64.write().unwrap().remove(key);
+      self.icons_x250.write().unwrap().remove(key);
    }
 
    /// Mark a download as started. Returns false when we already have the image, one is in flight, or it
@@ -349,16 +340,16 @@ impl NftIcons {
       if self.hydrate(key) {
          return false;
       }
-      if self.failed.read(|failed| failed.contains(key)) {
+      if self.failed.read().unwrap().contains(key) {
          return false;
       }
-      self.in_flight.write(|in_flight| in_flight.insert(*key))
+      self.in_flight.write().unwrap().insert(*key)
    }
 
    pub fn finish_fetch(&self, key: &NftKey, not_found: bool) {
-      self.in_flight.write(|in_flight| in_flight.remove(key));
+      self.in_flight.write().unwrap().remove(key);
       if not_found {
-         self.failed.write(|failed| failed.insert(*key));
+         self.failed.write().unwrap().insert(*key);
       }
    }
 }
