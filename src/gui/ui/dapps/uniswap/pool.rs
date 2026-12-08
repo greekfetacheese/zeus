@@ -3,16 +3,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{
-   Align, FontId, Grid, Id, Layout, Margin, Order, RichText, Role, Sense, Ui, WidgetInfo, vec2,
+   Align, CursorIcon, FontId, Grid, Id, Layout, Margin, Order, RichText, Role, Sense, TextWrapMode,
+   Ui, WidgetInfo, vec2,
 };
 
 use crate::assets::icons::Icons;
 use crate::core::{PoolError, PoolManagerHandle, ZeusContext, ZeusCtx};
 use crate::gui::SHARED_GUI;
-use crate::gui::ui::common::{currency_for_speech, name_alert, name_picker, name_text};
+use crate::gui::ui::common::{chain_label, currency_for_speech, name_alert, name_picker};
 use crate::utils::truncate_symbol_or_name;
 use egui_elements::{
-   Button, ChipRole, ComboBox, Label, Modal, SecureTextEdit, Spinner, Theme, Toast,
+   Button, ChipRole, ComboBox, Frame, Label, Modal, SecureTextEdit, Spinner, Theme, Toast,
    layout::{Column, Table, TableScroll},
 };
 use zeus_eth::{
@@ -22,7 +23,7 @@ use zeus_eth::{
       UniswapV4Pool,
    },
    currency::{Currency, ERC20Token},
-   utils::batch,
+   utils::{batch, truncate_address},
 };
 
 /// Width of every pool-version combobox, shared by the layouts that budget for it.
@@ -104,6 +105,8 @@ struct PoolRow {
    icon1: egui::Image<'static>,
    protocol: &'static str,
    fee: String,
+   /// The pool itself, so the details modal reads it without going back to the manager.
+   pool: AnyUniswapPool,
 }
 
 /// What the add-pool form asks the background task to build.
@@ -265,6 +268,8 @@ pub struct PoolsUi {
    rows_announced: Option<usize>,
    /// The sentence the window wants said, drained by it right after the page has drawn.
    notice: Option<String>,
+   /// The pool whose details modal is open, or `None` while it is closed.
+   details: Option<AnyUniswapPool>,
 }
 
 impl PoolsUi {
@@ -279,6 +284,7 @@ impl PoolsUi {
          rows_loading: false,
          rows_announced: None,
          notice: None,
+         details: None,
       }
    }
 
@@ -397,6 +403,22 @@ impl PoolsUi {
 
          let table_height = (ui.available_height() - theme.spacing.sm).max(140.0);
 
+         // The table draws one frame for every row, so the frame cannot be one row's control: it
+         // is the card's chrome only — the pointer's hover fill — and the rows closure below gives
+         // each row its own named click target.
+         let mut row_frame = Frame::new()
+            .inner_margin(theme.inner_margin)
+            .corner_radius(theme.corner_radius)
+            .visuals(theme.frame2_visuals())
+            .interactive(true)
+            .accessible_role(Role::GenericContainer);
+
+         // Interactive paint without a control of its own: a hover sense keeps the shared card out
+         // of the Tab order, where one nameless plate for every row would strand the keyboard.
+         row_frame.sense = Sense::hover();
+
+         let mut details_request: Option<AnyUniswapPool> = None;
+
          Table::new("pools_ui", &self.rows)
             .columns([
                Column::Fr(3.2), // Pool
@@ -404,14 +426,14 @@ impl PoolsUi {
                Column::Fr(1.0), // Fee
             ])
             .gap(20.0)
-            .row_gap(theme.spacing.lg + theme.spacing.xs)
+            .row_gap(theme.spacing.md)
             .scroll(
                TableScroll::new()
                   .auto_shrink([false; 2])
                   .content_margin(15)
                   .max_height(table_height),
             )
-            .row_divider(true)
+            .row_frame(row_frame)
             .header_rule(true)
             .key((chain, selected_version.to_str(), self.rows.len()))
             .show(ui, |t| {
@@ -429,42 +451,72 @@ impl PoolsUi {
                });
 
                t.rows(|r, row| {
+                  // The card is the row's control, so its band takes the click: the cells' own
+                  // widgets sit inside it and none of them senses one.
+                  let band = r.rect();
+                  let index = r.index();
+
                   r.cell(|ui| {
-                     let pair = ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme.spacing.xs;
+                     let response = ui.interact(
+                        band,
+                        ui.make_persistent_id(("pool_row", index)),
+                        Sense::click(),
+                     );
 
-                        let label0 = Label::new(
-                           RichText::new(&row.token0).size(theme.typography.normal),
-                           Some(row.icon0.clone()),
+                     if response.clicked() {
+                        details_request = Some(row.pool.clone());
+                     }
+
+                     // The card is a button named by the pair: Enter opens what a click opens.
+                     response.widget_info(|| {
+                        WidgetInfo::labeled(
+                           Role::Button,
+                           ui.is_enabled(),
+                           row.pair_for_speech.as_str(),
                         )
-                        .image_on_left()
-                        .interactive(false);
-
-                        let label1 = Label::new(
-                           RichText::new(&row.token1).size(theme.typography.normal),
-                           Some(row.icon1.clone()),
-                        )
-                        .image_on_left()
-                        .interactive(false);
-
-                        let token0 = ui.add(label0);
-                        let slash = ui.add(
-                           Label::new(
-                              RichText::new("/").size(theme.typography.normal),
-                              None,
-                           )
-                           .interactive(false),
-                        );
-                        let token1 = ui.add(label1);
-
-                        (token0.id, slash.id, token1.id)
                      });
 
-                     // The cell draws the pair as three separate words, which reads as three
-                     // unrelated items: the row says the pair once and the pieces leave the tree.
-                     name_text(ui, &pair.response, &row.pair_for_speech);
+                     ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.set_description("Shows the pool's details")
+                     });
 
-                     for id in [pair.inner.0, pair.inner.1, pair.inner.2] {
+                     response.on_hover_cursor(CursorIcon::PointingHand);
+
+                     // The pair goes straight into the cell: its layout already runs left to right
+                     // and centres on the row's vertical axis. A nested `ui.horizontal` would ask
+                     // for one text line of height, and the 32 pt icons — taller than that line —
+                     // would then hang below it and carry the pair off the centre the other two
+                     // columns sit on.
+                     ui.spacing_mut().item_spacing.x = theme.spacing.xs;
+
+                     let label0 = Label::new(
+                        RichText::new(&row.token0).size(theme.typography.normal),
+                        Some(row.icon0.clone()),
+                     )
+                     .image_on_left()
+                     .interactive(false);
+
+                     let label1 = Label::new(
+                        RichText::new(&row.token1).size(theme.typography.normal),
+                        Some(row.icon1.clone()),
+                     )
+                     .image_on_left()
+                     .interactive(false);
+
+                     let token0 = ui.add(label0);
+                     let slash = ui.add(
+                        Label::new(
+                           RichText::new("/").size(theme.typography.normal),
+                           None,
+                        )
+                        .interactive(false),
+                     );
+                     let token1 = ui.add(label1);
+
+                     // The cell draws the pair as three separate words, which reads as three
+                     // unrelated items: the row's own node says the pair once, so the pieces leave
+                     // the tree.
+                     for id in [token0.id, slash.id, token1.id] {
                         ui.ctx().accesskit_node_builder(id, |node| node.set_hidden());
                      }
                   });
@@ -478,9 +530,14 @@ impl PoolsUi {
                   });
                });
             });
+
+         if let Some(pool) = details_request {
+            self.details = Some(pool);
+         }
       });
 
       self.add_pool_modal(chain, theme, ui);
+      self.pool_details_modal(theme, ui);
    }
 
    fn add_pool_modal(&mut self, chain: u64, theme: &Theme, ui: &mut Ui) {
@@ -696,6 +753,161 @@ impl PoolsUi {
       }
    }
 
+   /// Everything about the pool whose card was clicked, with every value copyable.
+   ///
+   /// The pool travels on the row that opened it, so the modal costs no manager read of its own.
+   fn pool_details_modal(&mut self, theme: &Theme, ui: &mut Ui) {
+      let Some(pool) = self.details.take() else {
+         return;
+      };
+
+      let mut open = true;
+      let mut copied: Option<String> = None;
+
+      let frame = theme.window_frame.fill(theme.frame1.fill);
+      let title = RichText::new("Pool details").size(theme.typography.heading);
+      let id = Id::unique("pool_details_modal");
+
+      Modal::new(id, &mut open)
+         .backdrop_order(Order::Middle)
+         .content_order(Order::Foreground)
+         .heading(title)
+         .header_separator(false)
+         .center_header(true)
+         .closable(true)
+         // The header band is centred against the card's first-pass width, so the card needs a cap
+         // of its own: an auto-sized one grows every frame the body asks for its available width.
+         .max_width(520.0)
+         .frame(frame)
+         .show(ui.ctx(), |ui| {
+            ui.set_width(480.0);
+            ui.spacing_mut().item_spacing = vec2(theme.spacing.sm, theme.spacing.sm);
+            ui.spacing_mut().button_padding = theme.button_padding;
+
+            let pair = format!(
+               "{} / {}",
+               currency_for_speech(pool.currency0()).name,
+               currency_for_speech(pool.currency1()).name
+            );
+
+            let fee = pool.fee().fee();
+            let subtitle = format!(
+               "{} pool · {} fee",
+               protocol_str(&pool),
+               fee_label(fee)
+            );
+
+            ui.vertical_centered(|ui| {
+               ui.label(RichText::new(pair).size(theme.typography.large));
+               ui.label(
+                  RichText::new(subtitle)
+                     .size(theme.typography.normal)
+                     .color(theme.colors.text_muted),
+               );
+            });
+
+            ui.add_space(theme.spacing.xs);
+
+            theme.frame2.show(ui, |ui| {
+               ui.set_width(ui.available_width());
+               ui.spacing_mut().item_spacing.y = theme.spacing.xs;
+
+               // A V4 pool is named by its id: the address the trait reports for one is zero.
+               if pool.dex_kind().is_v4() {
+                  let pool_id = pool.id().to_string();
+                  detail_row(
+                     theme,
+                     ui,
+                     "Pool id",
+                     &pool_id,
+                     &truncate_address(&pool_id, 24),
+                     &mut copied,
+                  );
+               } else {
+                  let address = pool.address().to_string();
+                  detail_row(
+                     theme,
+                     ui,
+                     "Pool address",
+                     &address,
+                     &truncate_address(&address, 24),
+                     &mut copied,
+                  );
+               }
+
+               let units = fee.to_string();
+               detail_row(
+                  theme,
+                  ui,
+                  "Fee units",
+                  &units,
+                  &units,
+                  &mut copied,
+               );
+
+               let tick_spacing = pool.tick_spacing_i32().to_string();
+               detail_row(
+                  theme,
+                  ui,
+                  "Tick spacing",
+                  &tick_spacing,
+                  &tick_spacing,
+                  &mut copied,
+               );
+
+               if pool.dex_kind().is_v4() {
+                  let hooks = pool.hooks();
+                  let hooks = if hooks.is_zero() {
+                     "None".to_owned()
+                  } else {
+                     hooks.to_string()
+                  };
+
+                  detail_row(
+                     theme,
+                     ui,
+                     "Hooks",
+                     &hooks,
+                     &truncate_address(&hooks, 24),
+                     &mut copied,
+                  );
+               }
+
+               for (index, currency) in [pool.currency0(), pool.currency1()].into_iter().enumerate()
+               {
+                  let label = format!("Token {index} ({})", currency.symbol());
+
+                  if currency.is_native() {
+                     detail_row(theme, ui, &label, "Native", "Native", &mut copied);
+                  } else {
+                     let address = currency.address().to_string();
+                     detail_row(
+                        theme,
+                        ui,
+                        &label,
+                        &address,
+                        &truncate_address(&address, 24),
+                        &mut copied,
+                     );
+                  }
+               }
+
+               let chain = chain_label(pool.chain_id());
+               detail_row(theme, ui, "Chain", &chain, &chain, &mut copied);
+            });
+         });
+
+      if let Some(text) = copied {
+         self.notice = Some(text);
+      }
+
+      // The modal hands its open flag back every frame: the ×, Esc and the backdrop all close it
+      // here, and dropping the pool is what lets the next click open it again.
+      if open {
+         self.details = Some(pool);
+      }
+   }
+
    fn start_add(&mut self, chain: u64, request: AddPoolRequest) {
       self.add_form.adding = true;
       self.add_form.error = None;
@@ -820,6 +1032,7 @@ fn build_rows(
                icon1: icons.currency_icon_x32(token1, tint),
                protocol: protocol_str(pool),
                fee: fee_label(pool.fee().fee()),
+               pool: pool.clone(),
             }
          })
          .collect();
@@ -1048,6 +1261,51 @@ fn protocol_str(pool: &AnyUniswapPool) -> &'static str {
    } else {
       "V4"
    }
+}
+
+/// One `label … value  Copy` row of the details card.
+///
+/// `drawn` is the shortened form a card of fixed width can hold and `value` the whole thing, which
+/// is what the hover and the clipboard carry.
+fn detail_row(
+   theme: &Theme,
+   ui: &mut Ui,
+   label: &str,
+   value: &str,
+   drawn: &str,
+   copied: &mut Option<String>,
+) {
+   ui.horizontal(|ui| {
+      ui.label(
+         RichText::new(label)
+            .size(theme.typography.normal)
+            .color(theme.colors.text_muted),
+      );
+
+      ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+         let text = RichText::new("Copy").size(theme.typography.small);
+         let button = Button::new(text).visuals(theme.button_visuals()).small();
+         let button = ui.add(button);
+
+         // The row draws the field's name, so the button says which field it copies.
+         ui.ctx().accesskit_node_builder(button.id, |node| {
+            node.set_label(format!("Copy {label}"));
+            node.set_description(value.to_owned());
+         });
+
+         if button.clicked() {
+            // The words carry what landed on the clipboard: a listener has no other way to check.
+            ui.ctx().copy_text(value.to_owned());
+            *copied = Some(format!("{label} copied"));
+         }
+
+         // The value is the row's variable half: it truncates rather than pushing the card wider,
+         // and the whole thing stays on the node and the hover.
+         let text = RichText::new(drawn).size(theme.typography.normal).monospace();
+         ui.add(egui::Label::new(text).wrap_mode(TextWrapMode::Truncate))
+            .on_hover_text(value);
+      });
+   });
 }
 
 async fn resolve_currency(ctx: &ZeusCtx, chain: u64, address: Address) -> Result<Currency, String> {
