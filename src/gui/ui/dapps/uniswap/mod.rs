@@ -1,6 +1,6 @@
 use egui::{
-   Align, CornerRadius, CursorIcon, Layout, Rect, RichText, Role, Sense, Ui, UiBuilder, WidgetInfo,
-   pos2, vec2,
+   Align, CornerRadius, CursorIcon, Layout, Rect, RichText, Role, ScrollArea, Sense, Ui, UiBuilder,
+   WidgetInfo, pos2, vec2,
 };
 
 use crate::assets::icons::Icons;
@@ -412,8 +412,12 @@ impl UniswapUi {
          // The tab strip owns the top of the page; keep the first row off it.
          ui.add_space(theme.spacing.lg);
 
-         // Settings is its own view now, so every swap knob belongs on it.
-         self.settings.show(true, false, theme, ui);
+         ScrollArea::vertical()
+            .content_margin(15)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+               self.settings.show(true, false, theme, ui);
+            });
 
          // The page has no channel of its own, so the sentence it raised comes up to the window's.
          if let Some(text) = self.settings.take_notice() {

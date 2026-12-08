@@ -1,14 +1,22 @@
-use egui::{Align, Layout, RichText, Ui, vec2};
+use egui::{Align, FontId, Layout, RichText, Ui, vec2};
 
 use crate::gui::SHARED_GUI;
-use egui_elements::{Button, Checkbox, SecureTextEdit, Slider, Theme};
-use egui_lucide::Lucide;
+use crate::gui::ui::common;
+use egui_elements::{Checkbox, Frame, SecureTextEdit, Slider, Theme};
 
-const DEFAULT_SLIPPAGE: f64 = 0.05;
-const MAX_SLIPPAGE: f64 = 20.0;
+const DEFAULT_SLIPPAGE: f64 = 0.10;
+
+const MIN_SLIPPAGE: f64 = 0.05;
+
+const MAX_SLIPPAGE: f64 = 10.0;
+
+const SLIPPAGE_STEP: f64 = 0.10;
 
 const MIN_DEADLINE: u64 = 1; // minutes
-const MAX_DEADLINE: u64 = 60; // minutes
+
+const MAX_DEADLINE: u64 = 10; // minutes
+
+const CONTROL_ROW_HEIGHT: f32 = 28.0;
 
 pub(crate) const SLIPPAGE_TIP: &str =
    "Your transaction will revert if the price changes unfavorably by more than this percentage.";
@@ -16,20 +24,76 @@ pub(crate) const SLIPPAGE_TIP: &str =
 pub(crate) const DEADLINE_TIP: &str =
    "The transaction will revert if it is pending for more than this time.";
 
-/// Single sanitisation point for the swap slippage.
-///
-/// The raw text a user types is parsed here and only here. Anything that is not a finite
-/// number is rejected in favour of [DEFAULT_SLIPPAGE]; a finite value is clamped into
-/// `[0.0, MAX_SLIPPAGE]`. The settings widget writes this value back into both the displayed
-/// string and the numeric field, and the swap flow reads that field, so the slippage the user
-/// reads is the slippage that is enforced.
 fn sanitise_slippage(raw: &str) -> f64 {
    let parsed = match raw.parse::<f64>() {
       Ok(value) if value.is_finite() => value,
       _ => return DEFAULT_SLIPPAGE,
    };
 
-   parsed.clamp(0.0, MAX_SLIPPAGE)
+   clamp_slippage(parsed)
+}
+
+fn clamp_slippage(value: f64) -> f64 {
+   value.clamp(MIN_SLIPPAGE, MAX_SLIPPAGE)
+}
+
+/// The slippage as both the field and the rail write it: `0.05`, never `0.0500`.
+fn format_slippage(value: f64) -> String {
+   value.to_string()
+}
+
+fn plate(
+   theme: &Theme,
+   ui: &mut Ui,
+   label: &str,
+   tip: Option<&'static str>,
+   add: impl FnOnce(&mut Ui),
+) {
+   card(theme, ui, Some((label, tip)), |ui| {
+      let row = vec2(ui.available_width(), CONTROL_ROW_HEIGHT);
+      ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), add);
+   });
+}
+
+fn card(
+   theme: &Theme,
+   ui: &mut Ui,
+   heading: Option<(&str, Option<&'static str>)>,
+   add: impl FnOnce(&mut Ui),
+) {
+   let frame = Frame::new()
+      .inner_margin(theme.spacing.margin(theme.spacing.md))
+      .corner_radius(theme.corner_radius)
+      .visuals(theme.frame2_visuals())
+      .fill_width(true);
+
+   frame.show(ui, |ui| {
+      ui.spacing_mut().item_spacing = vec2(theme.spacing.sm, theme.spacing.sm);
+
+      if let Some((label, tip)) = heading {
+         let text = RichText::new(label).size(theme.typography.normal);
+
+         match tip {
+            Some(tip) => {
+               let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+               ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+                  ui.spacing_mut().item_spacing.x = theme.spacing.xs;
+
+                  let caption = ui.label(text);
+                  ui.ctx().accesskit_node_builder(caption.id, |node| node.set_hidden());
+
+                  common::q_mark(ui, theme, tip);
+               });
+            }
+            None => {
+               let caption = ui.label(text);
+               ui.ctx().accesskit_node_builder(caption.id, |node| node.set_hidden());
+            }
+         }
+      }
+
+      add(ui);
+   });
 }
 
 #[derive(Clone)]
@@ -63,7 +127,7 @@ impl UniswapSettingsUi {
          max_hops: 2,
          max_split_routes: 3,
          deadline: 5,
-         slippage: DEFAULT_SLIPPAGE.to_string(),
+         slippage: format_slippage(DEFAULT_SLIPPAGE),
          slippage_f64: DEFAULT_SLIPPAGE,
          simulate_mode: false,
          days: String::new(),
@@ -89,7 +153,7 @@ impl UniswapSettingsUi {
       let typed = std::mem::take(&mut self.slippage);
       let sanitised = sanitise_slippage(&typed);
       self.slippage_f64 = sanitised;
-      self.slippage = sanitised.to_string();
+      self.slippage = format_slippage(sanitised);
 
       if self.slippage != typed {
          self.notice = Some(format!(
@@ -106,34 +170,24 @@ impl UniswapSettingsUi {
       theme: &Theme,
       ui: &mut Ui,
    ) {
-      let button_visuals = theme.button_visuals();
       ui.spacing_mut().item_spacing = vec2(theme.spacing.sm, theme.spacing.md);
 
+      let normal = theme.typography.normal;
+
       // Slippage
-      ui.horizontal(|ui| {
-         let text = RichText::new("Slippage").size(theme.typography.normal);
-         let caption = ui.label(text).on_hover_text(SLIPPAGE_TIP);
-         ui.ctx().accesskit_node_builder(caption.id, |node| node.set_hidden());
-
-         let icon = Lucide::RefreshCw.size(14.0).color(theme.colors.text).image();
-         // The button is a picture of a refresh arrow: its text alternative says which field it
-         // puts back.
-         let button = Button::image(icon).small().visuals(button_visuals).alt("Reset slippage");
-         let reset = ui.add(button);
-
-         if reset.clicked() {
-            self.slippage_f64 = DEFAULT_SLIPPAGE;
-            self.slippage = DEFAULT_SLIPPAGE.to_string();
-         }
-
-         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+      plate(
+         theme,
+         ui,
+         "Slippage (%)",
+         Some(SLIPPAGE_TIP),
+         |ui| {
             let output = SecureTextEdit::singleline(&mut self.slippage)
                .accessible_name("Slippage percent")
-               .desired_width(50.0)
+               .desired_width(30.0)
+               .font(FontId::proportional(normal))
+               .margin(5)
                .show(ui);
 
-            // The field draws the number alone and the tip the drawn word carries explains it: both
-            // go on the field's own node, and the word leaves the tree.
             ui.ctx().accesskit_node_builder(output.response.id, |node| {
                node.set_description(SLIPPAGE_TIP);
             });
@@ -141,16 +195,39 @@ impl UniswapSettingsUi {
             if output.response.changed() {
                self.apply_slippage_input();
             }
-         });
-      });
+
+            let mut value = self.slippage_f64;
+            let slider = ui.add(
+               Slider::new(&mut value, 0.0..=MAX_SLIPPAGE)
+                  .step_by(SLIPPAGE_STEP)
+                  .show_value(false)
+                  .custom_formatter(|value, _| format_slippage(value)),
+            );
+
+            let held = clamp_slippage(value);
+            ui.ctx().accesskit_node_builder(slider.id, |node| {
+               node.set_label("Slippage percent");
+               node.set_numeric_value(held);
+               node.set_description(format!(
+                  "Now {} percent. {SLIPPAGE_TIP}",
+                  format_slippage(held)
+               ));
+            });
+
+            if slider.changed() {
+               self.slippage_f64 = held;
+               self.slippage = format_slippage(held);
+            }
+         },
+      );
 
       // Swap deadline
-      ui.horizontal(|ui| {
-         let text = RichText::new("Deadline (minutes)").size(theme.typography.normal);
-         let caption = ui.label(text).on_hover_text(DEADLINE_TIP);
-         ui.ctx().accesskit_node_builder(caption.id, |node| node.set_hidden());
-
-         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+      plate(
+         theme,
+         ui,
+         "Deadline (minutes)",
+         Some(DEADLINE_TIP),
+         |ui| {
             let number =
                ui.label(RichText::new(self.deadline.to_string()).size(theme.typography.normal));
             ui.ctx().accesskit_node_builder(number.id, |node| node.set_hidden());
@@ -158,12 +235,9 @@ impl UniswapSettingsUi {
             let slider = ui.add(
                Slider::new(&mut self.deadline, MIN_DEADLINE..=MAX_DEADLINE)
                   .show_value(false)
-                  .width(ui.spacing().slider_width),
+                  .markers(true),
             );
 
-            // The slider draws no value and the number beside it says nothing about what it counts:
-            // the node says both, and the bare number leaves the tree. The tip the drawn word holds
-            // only answers a mouse, so it goes on the node a reader lands on, behind the value.
             ui.ctx().accesskit_node_builder(slider.id, |node| {
                node.set_label("Deadline in minutes");
                node.set_description(format!(
@@ -171,127 +245,99 @@ impl UniswapSettingsUi {
                   self.deadline, DEADLINE_TIP
                ));
             });
-         });
-      });
+         },
+      );
 
       if swap_ui_open {
          // Max Hops
-         ui.horizontal(|ui| {
-            let caption = ui.label(RichText::new("Max Hops").size(theme.typography.normal));
-            ui.ctx().accesskit_node_builder(caption.id, |node| node.set_hidden());
+         let mut hops_changed = false;
+         plate(theme, ui, "Max Hops", None, |ui| {
+            let number =
+               ui.label(RichText::new(self.max_hops.to_string()).size(theme.typography.normal));
+            ui.ctx().accesskit_node_builder(number.id, |node| node.set_hidden());
 
-            let res = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-               let number =
-                  ui.label(RichText::new(self.max_hops.to_string()).size(theme.typography.normal));
-               ui.ctx().accesskit_node_builder(number.id, |node| node.set_hidden());
+            let slider =
+               ui.add(Slider::new(&mut self.max_hops, 1..=10).show_value(false).markers(true));
 
-               let slider = ui.add(
-                  Slider::new(&mut self.max_hops, 1..=10)
-                     .show_value(false)
-                     .width(ui.spacing().slider_width),
-               );
-
-               ui.ctx().accesskit_node_builder(slider.id, |node| {
-                  node.set_label("Max hops");
-                  node.set_description(format!("Now {} hops", self.max_hops));
-               });
-
-               slider
+            ui.ctx().accesskit_node_builder(slider.id, |node| {
+               node.set_label("Max hops");
+               node.set_description(format!("Now {} hops", self.max_hops));
             });
 
-            if res.inner.changed() {
-               // The quote is fetched by a worker, so the page says the work started rather than
-               // claiming it finished.
-               self.notice = Some("Refreshing the quote.".to_string());
-
-               crate::runtime::rt().spawn_blocking(move || {
-                  SHARED_GUI.write(|gui| {
-                     let ctx = gui.ctx.clone();
-                     let settings = &gui.uniswap.settings;
-                     gui.uniswap.swap_ui.get_quote(ctx, settings);
-                  });
-               });
-            }
+            hops_changed = slider.changed();
          });
+
+         if hops_changed {
+            // The quote is fetched by a worker, so the page says the work started rather than
+            // claiming it finished.
+            self.notice = Some("Refreshing the quote.".to_string());
+            self.refresh_quote();
+         }
 
          // Max Split Routes
-         ui.horizontal(|ui| {
-            let caption = ui.label(RichText::new("Max Routes").size(theme.typography.normal));
-            ui.ctx().accesskit_node_builder(caption.id, |node| node.set_hidden());
+         let mut routes_changed = false;
+         plate(theme, ui, "Max Routes", None, |ui| {
+            let number = ui.label(
+               RichText::new(self.max_split_routes.to_string()).size(theme.typography.normal),
+            );
+            ui.ctx().accesskit_node_builder(number.id, |node| node.set_hidden());
 
-            let res = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-               let number = ui.label(
-                  RichText::new(self.max_split_routes.to_string()).size(theme.typography.normal),
-               );
-               ui.ctx().accesskit_node_builder(number.id, |node| node.set_hidden());
+            let slider = ui.add(
+               Slider::new(&mut self.max_split_routes, 1..=10).show_value(false).markers(true),
+            );
 
-               let slider = ui.add(
-                  Slider::new(&mut self.max_split_routes, 1..=10)
-                     .show_value(false)
-                     .width(ui.spacing().slider_width),
-               );
-
-               ui.ctx().accesskit_node_builder(slider.id, |node| {
-                  node.set_label("Max routes");
-                  node.set_description(format!("Now {} routes", self.max_split_routes));
-               });
-
-               slider
+            ui.ctx().accesskit_node_builder(slider.id, |node| {
+               node.set_label("Max routes");
+               node.set_description(format!("Now {} routes", self.max_split_routes));
             });
 
-            if res.inner.changed() {
-               // The quote is fetched by a worker, so the page says the work started rather than
-               // claiming it finished.
-               self.notice = Some("Refreshing the quote.".to_string());
+            routes_changed = slider.changed();
+         });
 
+         if routes_changed {
+            // The quote is fetched by a worker, so the page says the work started rather than
+            // claiming it finished.
+            self.notice = Some("Refreshing the quote.".to_string());
+            self.refresh_quote();
+         }
+
+         let mut split_routing_changed = false;
+
+         card(theme, ui, Some(("Routing", None)), |ui| {
+            let text = RichText::new("Split Routing").size(theme.typography.normal);
+            let checkbox = Checkbox::new(&mut self.split_routing_enabled, text);
+            split_routing_changed = ui.add(checkbox).changed();
+
+            let text = RichText::new("Swap on V2").size(theme.typography.normal);
+            let v2_was_on = self.swap_on_v2;
+            let v2_res = ui.add(Checkbox::new(&mut self.swap_on_v2, text));
+
+            let text = RichText::new("Swap on V3").size(theme.typography.normal);
+            let v3_was_on = self.swap_on_v3;
+            let v3_res = ui.add(Checkbox::new(&mut self.swap_on_v3, text));
+
+            let text = RichText::new("Swap on V4").size(theme.typography.normal);
+            let v4_was_on = self.swap_on_v4;
+            let v4_res = ui.add(Checkbox::new(&mut self.swap_on_v4, text));
+
+            if v2_res.changed() || v3_res.changed() || v4_res.changed() {
+               let update_v2 = self.swap_on_v2 && !v2_was_on;
+               let update_v3 = self.swap_on_v3 && !v3_was_on;
+               let update_v4 = self.swap_on_v4 && !v4_was_on;
                crate::runtime::rt().spawn_blocking(move || {
                   SHARED_GUI.write(|gui| {
-                     let ctx = gui.ctx.clone();
-                     let settings = &gui.uniswap.settings;
-                     gui.uniswap.swap_ui.get_quote(ctx, settings);
+                     gui.uniswap.swap_ui.update_pool_state(update_v2, update_v3, update_v4);
                   });
                });
             }
+
+            let text = RichText::new("Simulate Mode").size(theme.typography.normal);
+            ui.add(Checkbox::new(&mut self.simulate_mode, text));
          });
 
-         let text = RichText::new("Split Routing").size(theme.typography.normal);
-         let checkbox = Checkbox::new(&mut self.split_routing_enabled, text);
-         let res = ui.add(checkbox);
-         if res.changed() {
-            crate::runtime::rt().spawn_blocking(move || {
-               SHARED_GUI.write(|gui| {
-                  let ctx = gui.ctx.clone();
-                  let settings = &gui.uniswap.settings;
-                  gui.uniswap.swap_ui.get_quote(ctx, settings);
-               });
-            });
+         if split_routing_changed {
+            self.refresh_quote();
          }
-
-         let text = RichText::new("Swap on V2").size(theme.typography.normal);
-         let v2_was_on = self.swap_on_v2;
-         let v2_res = ui.add(Checkbox::new(&mut self.swap_on_v2, text));
-
-         let text = RichText::new("Swap on V3").size(theme.typography.normal);
-         let v3_was_on = self.swap_on_v3;
-         let v3_res = ui.add(Checkbox::new(&mut self.swap_on_v3, text));
-
-         let text = RichText::new("Swap on V4").size(theme.typography.normal);
-         let v4_was_on = self.swap_on_v4;
-         let v4_res = ui.add(Checkbox::new(&mut self.swap_on_v4, text));
-
-         if v2_res.changed() || v3_res.changed() || v4_res.changed() {
-            let update_v2 = self.swap_on_v2 && !v2_was_on;
-            let update_v3 = self.swap_on_v3 && !v3_was_on;
-            let update_v4 = self.swap_on_v4 && !v4_was_on;
-            crate::runtime::rt().spawn_blocking(move || {
-               SHARED_GUI.write(|gui| {
-                  gui.uniswap.swap_ui.update_pool_state(update_v2, update_v3, update_v4);
-               });
-            });
-         }
-
-         let text = RichText::new("Simulate Mode").size(theme.typography.normal);
-         ui.add(Checkbox::new(&mut self.simulate_mode, text));
       }
 
       if view_position_open {
@@ -301,6 +347,20 @@ impl UniswapSettingsUi {
          ui.add(SecureTextEdit::singleline(&mut self.days).desired_width(25.0).visuals(visuals));
       }
    }
+
+   /// Ask the swap page for a fresh quote after a knob that changes it.
+   ///
+   /// The quote is fetched by a worker, so the caller says the work started rather than claiming it
+   /// finished.
+   fn refresh_quote(&mut self) {
+      crate::runtime::rt().spawn_blocking(move || {
+         SHARED_GUI.write(|gui| {
+            let ctx = gui.ctx.clone();
+            let settings = &gui.uniswap.settings;
+            gui.uniswap.swap_ui.get_quote(ctx, settings);
+         });
+      });
+   }
 }
 
 #[cfg(test)]
@@ -309,10 +369,11 @@ mod tests {
 
    #[test]
    fn sanitise_slippage_clamps_and_rejects_invalid() {
-      // Negative tolerance is clamped to zero, not kept and not turned into a 100%-of-quote
-      // floor while the screen reports it.
-      assert_eq!(sanitise_slippage("-1"), 0.0);
-      assert_eq!(sanitise_slippage("0"), 0.0);
+      // A negative tolerance, and a zero one, are lifted to the floor rather than kept: a swap that
+      // reverts on any movement at all is not a tolerance the user chose.
+      assert_eq!(sanitise_slippage("-1"), MIN_SLIPPAGE);
+      assert_eq!(sanitise_slippage("0"), MIN_SLIPPAGE);
+      assert_eq!(sanitise_slippage("0.01"), MIN_SLIPPAGE);
       assert_eq!(sanitise_slippage("0.5"), 0.5);
 
       // Non-finite input is rejected in favour of the default.
@@ -329,7 +390,7 @@ mod tests {
    }
 
    /// The bug: a negative entry left the field displaying "-1" while the swap enforced a
-   /// zero-tolerance (100%-of-quote) floor. After the write-back both agree.
+   /// zero-tolerance (100%-of-quote) floor. After the write-back both agree, at the floor.
    #[test]
    fn negative_entry_keeps_displayed_and_enforced_in_sync() {
       let mut settings = UniswapSettingsUi::new();
@@ -337,8 +398,8 @@ mod tests {
 
       settings.apply_slippage_input();
 
-      assert_eq!(settings.slippage, "0");
-      assert_eq!(settings.slippage_f64(), 0.0);
+      assert_eq!(settings.slippage, "0.05");
+      assert_eq!(settings.slippage_f64(), MIN_SLIPPAGE);
 
       // The displayed string round-trips through the same sanitiser that produced the field.
       assert_eq!(
