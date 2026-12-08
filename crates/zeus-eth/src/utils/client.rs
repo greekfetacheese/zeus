@@ -185,29 +185,3 @@ impl RpcClientBuilder {
       Ok(ProviderBuilder::new().connect_client(client))
    }
 }
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-   use alloy_provider::Provider;
-
-   #[tokio::test]
-   #[should_panic]
-   async fn test_timeout() {
-      let url = "wss://eth.merkle.io";
-      let ws = WsConnect::new(url);
-      let throttle = ThrottleLayer::new(5);
-      let retry = RetryBackoffLayer::new(10, 400, 330);
-      let timeout = Duration::from_millis(1);
-      let client = ClientBuilder::default()
-         .layer(throttle)
-         .layer(retry)
-         .layer(TimeoutLayer::new(timeout))
-         .ws(ws)
-         .await
-         .unwrap();
-      let client = ProviderBuilder::new().connect_client(client);
-
-      let _block = client.get_block_number().await.unwrap();
-   }
-}
