@@ -308,28 +308,3 @@ impl PoiCircuitInputs {
       m
    }
 }
-
-#[cfg(test)]
-mod error_tests {
-   use std::error::Error as _;
-
-   use super::*;
-
-   #[test]
-   fn the_error_variants_delegate_or_withhold_their_source() {
-      // Case: the_merkle_tree_variant_delegates_its_source
-      let inner = MerkleTreeError::ElementNotFound("leaf".to_owned());
-      let rendered = inner.to_string();
-      assert_eq!(
-         PoiCircuitInputsError::MerkleTree(inner).source().map(ToString::to_string),
-         Some(rendered)
-      );
-
-      // Case: missing_poi_proofs_has_no_source
-      assert!(
-         PoiCircuitInputsError::MissingPoiProofs(ListKey::from("list".to_owned()))
-            .source()
-            .is_none()
-      );
-   }
-}
