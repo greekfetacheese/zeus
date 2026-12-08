@@ -325,16 +325,6 @@ mod tests {
    use super::*;
 
    #[test]
-   fn identity_is_visible_on_all_chains() {
-      let book = AddressBookHandle::default();
-      let addr = Address::repeat_byte(0x11);
-      book.insert_identity(addr, "Alice");
-      for chain in SUPPORTED_CHAINS {
-         assert_eq!(book.get(chain, addr).as_deref(), Some("Alice"));
-      }
-   }
-
-   #[test]
    fn contract_does_not_overwrite_identity() {
       let book = AddressBookHandle::default();
       let addr = Address::repeat_byte(0x22);

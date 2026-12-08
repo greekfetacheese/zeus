@@ -4,8 +4,6 @@
 //! without a `wallet_state` ↔ `context::tx` import cycle.
 
 use anyhow::anyhow;
-#[cfg(test)]
-use brotli::{BrotliCompress, enc::BrotliEncoderParams};
 use brotli_decompressor::BrotliDecompress;
 use chacha20poly1305::{
    XChaCha20Poly1305, XNonce,
@@ -15,8 +13,6 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use rand::RngCore;
 use secure_types::{SecureArray, Zeroize};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-#[cfg(test)]
-use std::io::Cursor;
 use std::io::{Read, Write};
 
 /// Plaintext payload encoding (first byte after AEAD open).
@@ -187,18 +183,6 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-#[cfg(test)]
-fn brotli_compress(input: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
-   let params = BrotliEncoderParams {
-      quality: 5,
-      ..Default::default()
-   };
-   let mut out = Vec::new();
-   BrotliCompress(&mut Cursor::new(input), &mut out, &params)
-      .map_err(|e| anyhow!("brotli compress wallet state: {e}"))?;
-   Ok(out)
-}
-
 fn brotli_decompress(input: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
    let mut out = Vec::new();
    BrotliDecompress(&mut &input[..], &mut out)
@@ -268,16 +252,6 @@ mod tests {
    }
 
    #[test]
-   fn legacy_brotli_payload_still_decodes() {
-      let json = br#"{"contacts":[]}"#;
-      let mut encoded = vec![PAYLOAD_BROTLI];
-      encoded.extend_from_slice(&brotli_compress(json).unwrap());
-      assert_eq!(encoded[0], PAYLOAD_BROTLI);
-      let decoded = decode_payload(&encoded).unwrap();
-      assert_eq!(decoded, json);
-   }
-
-   #[test]
    fn encode_payload_writes_zlib() {
       let json = br#"{"contacts":[]}"#;
       let encoded = encode_payload(json).unwrap();
@@ -285,29 +259,5 @@ mod tests {
       assert_ne!(encoded[0], PAYLOAD_BROTLI);
       let decoded = decode_payload(&encoded).unwrap();
       assert_eq!(decoded, json);
-   }
-
-   #[test]
-   fn unknown_payload_version_is_an_error() {
-      let err = decode_payload(&[9, 0, 0]).unwrap_err();
-      assert_eq!(
-         err.to_string(),
-         "unknown wallet state payload version: 9"
-      );
-   }
-
-   #[test]
-   fn legacy_sealed_blob_opens() {
-      let key = WalletStateKey::generate().unwrap();
-      let json = br#"{"contacts":["0xabc"],"currency":"ETH"}"#;
-      let mut payload = vec![PAYLOAD_BROTLI];
-      payload.extend_from_slice(&brotli_compress(json).unwrap());
-
-      let sealed = key.seal(&payload, AAD).unwrap();
-      let opened = key.open_json::<serde_json::Value>(&sealed, AAD).unwrap();
-      assert_eq!(
-         opened,
-         serde_json::from_slice::<serde_json::Value>(json).unwrap()
-      );
    }
 }

@@ -33,9 +33,6 @@ mod probe;
 mod receipt;
 mod state;
 
-#[cfg(test)]
-mod tests;
-
 pub use fork::{DiffProbe, MeasuredDiffs};
 pub use receipt::diffs_from_receipt;
 

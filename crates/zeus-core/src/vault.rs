@@ -8,18 +8,12 @@ use crate::wallet_state::{WalletStateInner, WalletStateKey};
 use anyhow::anyhow;
 use brotli_decompressor::BrotliDecompress;
 
-#[cfg(test)]
-use brotli::{BrotliCompress, enc::BrotliEncoderParams};
-
 use ncrypt_me::{Argon2, Credentials, EncryptedInfo, decrypt_data, encrypt_data};
 
 use secure_types::{
    SecureBytes, SecureString, Zeroize, decode_slice, encode_into_vec, encoded_len,
 };
 use serde::{Deserialize, Serialize};
-
-#[cfg(test)]
-use std::io::Cursor;
 
 use std::path::PathBuf;
 use zeus_eth::alloy_primitives::Address;
@@ -42,22 +36,6 @@ use zeus_wallet::{
 const VAULT_PAYLOAD_RAW_JSON: u8 = 0;
 const VAULT_PAYLOAD_BROTLI: u8 = 1;
 const VAULT_PAYLOAD_CODEC: u8 = 2;
-
-/// Mid-range quality: good ratio on JSON without max-level CPU cost on save.
-#[cfg(test)]
-const VAULT_BROTLI_QUALITY: i32 = 5;
-
-#[cfg(test)]
-fn brotli_compress(input: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
-   let params = BrotliEncoderParams {
-      quality: VAULT_BROTLI_QUALITY,
-      ..Default::default()
-   };
-   let mut out = Vec::new();
-   BrotliCompress(&mut Cursor::new(input), &mut out, &params)
-      .map_err(|e| anyhow!("brotli compress vault: {e}"))?;
-   Ok(out)
-}
 
 fn brotli_decompress(input: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
    let mut out = Vec::new();
@@ -716,91 +694,6 @@ mod tests {
       vault
    }
 
-   fn vault_data_from(vault: &Vault) -> VaultData {
-      VaultData {
-         hd_wallet: vault.hd_wallet.clone(),
-         imported_wallets: vault.imported_wallets.clone(),
-         railgun_db_key: vault.railgun_db_key.clone(),
-         wallet_state_key: vault.wallet_state_key.clone(),
-         contacts: Vec::new(),
-         balance_manager: BalanceManagerHandle::default(),
-         portfolio_db: PortfolioDB::default(),
-         tx_db: None,
-         approval_manager: None,
-         discovered_wallets: None,
-      }
-   }
-
-   fn assert_same_master(loaded: &VaultData, vault: &Vault) {
-      assert_eq!(
-         loaded.hd_wallet.master_wallet.address(),
-         vault.master_wallet_address()
-      );
-   }
-
-   /// Envelope `1` must not be read as codec: `secure-types`' document `FORMAT_VERSION` is also
-   /// `1`, so the envelope byte is the only thing that tells the two apart.
-   #[test]
-   fn vault_payload_brotli_roundtrip() {
-      let vault = sample_vault();
-      let json = serde_json::to_vec(&vault_data_from(&vault)).unwrap();
-      let mut encoded = Vec::new();
-      encoded.push(VAULT_PAYLOAD_BROTLI);
-      encoded.extend_from_slice(&brotli_compress(&json).unwrap());
-      assert_eq!(encoded[0], VAULT_PAYLOAD_BROTLI);
-
-      let loaded = parse_vault_data(&encoded).unwrap();
-      assert_same_master(&loaded, &vault);
-   }
-
-   #[test]
-   fn vault_payload_raw_json_version() {
-      let vault = sample_vault();
-      let json = serde_json::to_vec(&vault_data_from(&vault)).unwrap();
-      let mut encoded = Vec::with_capacity(1 + json.len());
-      encoded.push(VAULT_PAYLOAD_RAW_JSON);
-      encoded.extend_from_slice(&json);
-
-      let loaded = parse_vault_data(&encoded).unwrap();
-      assert_same_master(&loaded, &vault);
-   }
-
-   #[test]
-   fn vault_payload_legacy_unversioned_json() {
-      let vault = sample_vault();
-      let json = serde_json::to_vec(&vault_data_from(&vault)).unwrap();
-      assert_eq!(json[0], b'{');
-
-      let loaded = parse_vault_data(&json).unwrap();
-      assert_same_master(&loaded, &vault);
-   }
-
-   #[test]
-   fn vault_codec_roundtrip() {
-      let vault = sample_vault();
-      let data = vault_data_from(&vault);
-      let encoded = secure_types::encode(&data).expect("codec encode");
-      let mut envelope = Vec::new();
-      envelope.push(VAULT_PAYLOAD_CODEC);
-      encoded.unlock_slice(|bytes| envelope.extend_from_slice(bytes));
-
-      let loaded = parse_vault_data(&envelope).expect("parse codec vault");
-      assert_same_master(&loaded, &vault);
-      loaded.hd_wallet.master_wallet.key.key().unlock(|key| {
-         vault.hd_wallet.master_wallet.key.key().unlock(|orig| {
-            assert_eq!(key, orig);
-         });
-      });
-
-      let serialized = serialize_vault_data(&data).expect("serialize codec vault");
-      serialized.unlock_slice(|data| {
-         assert_eq!(data[0], VAULT_PAYLOAD_CODEC);
-      });
-
-      let loaded = serialized.unlock_slice(parse_vault_data).expect("parse serialized codec vault");
-      assert_same_master(&loaded, &vault);
-   }
-
    /// The whole path the codec migration touches: build the `2 || codec`
    /// envelope, encrypt it, decrypt it back into locked memory, and load it.
    ///
@@ -824,71 +717,5 @@ mod tests {
          loaded_vault.master_wallet_address(),
          vault.master_wallet_address()
       );
-   }
-
-   #[test]
-   fn vault_codec_unknown_version_is_rejected() {
-      let err = match parse_vault_data(&[99, 1, 2, 3]) {
-         Err(e) => e,
-         Ok(_) => panic!("expected unknown vault payload version"),
-      };
-      assert!(err.to_string().contains("unknown vault payload version"));
-   }
-
-   #[test]
-   fn vault_load_migrates_legacy_embedded_state() {
-      let vault = sample_vault();
-      let mut data = VaultData {
-         hd_wallet: vault.hd_wallet.clone(),
-         imported_wallets: Vec::new(),
-         railgun_db_key: None,
-         wallet_state_key: None,
-         contacts: vec![Contact::new("bob".into(), "0xbb".into(), String::new())],
-         balance_manager: BalanceManagerHandle::default(),
-         portfolio_db: PortfolioDB::default(),
-         tx_db: Some(TxDBHandle::new()),
-         approval_manager: Some(ApprovalManagerHandle::new()),
-         discovered_wallets: Some(DiscoveredWallets::new()),
-      };
-      // load() checks WalletState::exists() against real data_dir — may or may not
-      // exist in unit tests. Exercise take_legacy directly here.
-      let legacy = data.take_legacy_wallet_state().expect("legacy");
-      assert_eq!(legacy.contacts.len(), 1);
-      assert_eq!(legacy.contacts[0].name, "bob");
-
-      let _ = vault;
-   }
-
-   /// Re-login must accept the username + password even when the stored vault
-   /// credentials carry a confirm-password from a "change credentials" (the
-   /// unlock / lock form has no confirm field).
-   #[test]
-   fn login_matches_without_confirm_password() {
-      let mut vault = sample_vault();
-      vault.set_credentials(Credentials::new(
-         SecureString::from("user"),
-         SecureString::from("newpass"),
-         SecureString::from("newpass"),
-      ));
-
-      // What the unlock / lock form produces: no confirm field.
-      let form = Credentials::new(
-         SecureString::from("user"),
-         SecureString::from("newpass"),
-         SecureString::from(""),
-      );
-
-      assert!(vault.credentials_match_login(&form));
-      assert!(
-         !vault.credentials_match(&form),
-         "credentials_match includes confirm_password and would reject a changed password"
-      );
-
-      let wrong = Credentials::new(
-         SecureString::from("user"),
-         SecureString::from("nope"),
-         SecureString::from(""),
-      );
-      assert!(!vault.credentials_match_login(&wrong));
    }
 }

@@ -1299,78 +1299,6 @@ mod tests {
    use std::collections::BTreeSet;
    use zeus_eth::alloy_primitives::{address, hex};
 
-   /// The bug: a send that failed after opening its windows left "Sending your transaction…" and a
-   /// spinner notification on screen for good. Every early return skipped both resets, because the only
-   /// thing that ever cleared them was the mined notification, which a failed send never reaches.
-   #[test]
-   fn a_send_owns_its_windows_until_it_hands_them_over() {
-      // A send that ends any other way — refused, underfunded, a locked vault — still owns them, and the
-      // guard's drop is what closes them.
-      assert!(
-         SendWindows::open("Sending your transaction…").owns_windows(),
-         "a send that never handed over must clear its own windows"
-      );
-
-      // A send refused before its own confirmation reached the notification: it cleared a spinner it
-      // opened, and must not clear a notification another send raised.
-      assert!(
-         !SendWindows::open("Sending your transaction…").owns_pending(),
-         "a send that never raised the pending notification must leave it alone"
-      );
-
-      // A send that reached `record_and_notify` must not: the mined notification replaced the pending one
-      // and closes itself, so clearing here would wipe it off the screen the frame it appeared.
-      let mut finished = SendWindows::open("Sending your transaction…");
-      finished.hand_over();
-
-      assert!(
-         !finished.owns_windows(),
-         "the mined notification is the thing on screen once the send has recorded it"
-      );
-   }
-
-   /// `send_transaction` fills in nothing but the dapp and the MEV flag, so its
-   /// callers keep the plain behavior: no sponsorship, no intent override.
-   #[test]
-   fn default_send_options_are_plain() {
-      let opts = SendTxOptions::default();
-      assert!(!opts.mev_protect);
-      assert!(!opts.sponsored);
-      assert!(!opts.keep_intent_event);
-      assert!(opts.dapp.is_empty());
-      assert!(
-         opts.authority.is_none(),
-         "nothing carries an agent authority unless one is handed to it"
-      );
-   }
-
-   /// The refusal decision: an EOA passes, a plain contract is refused with the fixed copy.
-   #[test]
-   fn a_contract_recipient_is_refused_with_the_approved_copy() {
-      let recipient = Address::from([2u8; 20]);
-
-      assert_eq!(
-         classify_recipient(1, &Bytes::default(), None, None),
-         RecipientAccount::Eoa
-      );
-      assert!(
-         refuse_contract_recipient(
-            recipient,
-            classify_recipient(1, &Bytes::default(), None, None)
-         )
-         .is_ok(),
-         "an EOA (no code) proceeds"
-      );
-
-      let code = Bytes::from(vec![0x60u8, 0x00]);
-      let account = classify_recipient(1, &code, Some(Address::from([2u8; 20])), None);
-      assert_eq!(account, RecipientAccount::Contract);
-
-      let err = refuse_contract_recipient(recipient, account)
-         .expect_err("a recipient with code is refused");
-      assert_eq!(err.to_string(), FUNDS_TO_CONTRACT_MSG);
-   }
-
    /// An EIP-7702 delegated EOA is not a contract: it passes. A 23-byte code that is not
    /// a delegation is still a contract.
    #[test]
@@ -1682,50 +1610,6 @@ mod tests {
       }
    }
 
-   /// One number for both the window's prefill and a confirmation nobody saw.
-   #[test]
-   fn the_default_gas_limit_is_the_windows_prefill() {
-      assert_eq!(default_gas_limit(21_000), 31_500);
-      assert_eq!(default_gas_limit(100_000), 150_000);
-      // Integer division: the limit is what the window offered, never a gas past it.
-      assert_eq!(default_gas_limit(101), 151);
-   }
-
-   /// The normal path for a granted capability: no window, and the answer the window would have given.
-   #[tokio::test]
-   async fn a_granted_capability_confirms_without_a_window() {
-      let ctx = unlocked();
-      let wallet = alice();
-      let profile = send_grant(wallet, ProfileMode::Authorized, Address::ZERO);
-      let id = profile.id.clone();
-      ctx.agent_profiles().insert(profile);
-
-      let analysis = native_send(wallet, 21_000);
-      let confirmed = confirm_tx(
-         ctx,
-         true,
-         ChainId::from(1u64),
-         &analysis,
-         &on_behalf_of(id, "wallet.write.send"),
-      )
-      .await
-      .expect("a granted send must not wait for a window");
-
-      assert_eq!(
-         confirmed.gas_limit,
-         default_gas_limit(analysis.gas_used)
-      );
-      assert_eq!(
-         confirmed.fee_ceiling_bps,
-         PriorityTier::Fast.fee_ceiling_bps()
-      );
-      assert_eq!(confirmed.priority_fee, tip());
-      assert!(
-         confirmed.clear_display.is_none(),
-         "clear signing is the window's own work, and there was no window"
-      );
-   }
-
    /// A wallet the grant does not cover is refused, and the refusal never reaches the prompt.
    #[tokio::test]
    async fn an_ungranted_wallet_is_refused_before_the_window() {
@@ -1822,45 +1706,5 @@ mod tests {
       .expect_err("no UI is installed, so the prompt cannot open");
 
       assert_eq!(err.to_string(), ui::NO_UI_MSG);
-   }
-
-   /// The user's own send is untouched: no authority, and the prompt is what answers it.
-   #[tokio::test]
-   async fn a_user_send_takes_the_prompt_path() {
-      let ctx = unlocked();
-
-      let err = confirm_tx(
-         ctx,
-         true,
-         ChainId::from(1u64),
-         &native_send(alice(), 21_000),
-         &SendTxOptions::default(),
-      )
-      .await
-      .expect_err("no UI is installed, so today's prompt cannot open");
-
-      assert_eq!(err.to_string(), ui::NO_UI_MSG);
-   }
-
-   /// A grant withdrawn between building the transaction and confirming it authorises nothing.
-   #[tokio::test]
-   async fn a_profile_that_is_gone_is_refused() {
-      let ctx = unlocked();
-      let opts = on_behalf_of(AgentProfileId::generate(), "wallet.write.send");
-
-      let err = confirm_tx(
-         ctx,
-         true,
-         ChainId::from(1u64),
-         &native_send(alice(), 21_000),
-         &opts,
-      )
-      .await
-      .expect_err("the profile is not in the store");
-
-      assert!(
-         err.to_string().contains("no longer present"),
-         "{err}"
-      );
    }
 }

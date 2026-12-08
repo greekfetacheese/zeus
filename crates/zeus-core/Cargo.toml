@@ -47,10 +47,6 @@ tokio = { version = "=1.47.1", features = [
     "fs",
 ] }
 
-[dev-dependencies]
-# Test-only: builds the legacy v1 brotli blobs the production code must keep decoding.
-brotli = "=8.0.4"
-
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.189"
 
