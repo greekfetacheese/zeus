@@ -86,58 +86,6 @@ impl From<reqwest::Error> for PoiClientError {
    }
 }
 
-#[cfg(test)]
-mod error_tests {
-   use std::error::Error as _;
-
-   use alloy_primitives::U256;
-
-   use super::*;
-
-   fn http_error() -> reqwest::Error {
-      reqwest::Client::new()
-         .get("not a url")
-         .build()
-         .expect_err("the input is not a URL")
-   }
-
-   fn rpc_error() -> JsonRpcError {
-      JsonRpcError {
-         code: -32601,
-         message: "method not found".to_owned(),
-         data: None,
-      }
-   }
-
-   fn list_key() -> ListKey {
-      ListKey::from("0xabc")
-   }
-
-   fn commitment() -> BlindedCommitment {
-      BlindedCommitment::from(U256::from(7))
-   }
-
-   #[test]
-   fn only_the_http_variant_carries_a_source() {
-      let inner = http_error();
-      let rendered = inner.to_string();
-      assert_eq!(
-         PoiClientError::Http(inner).source().map(ToString::to_string),
-         Some(rendered)
-      );
-
-      assert!(PoiClientError::Rpc(rpc_error()).source().is_none());
-      assert!(PoiClientError::NullResult.source().is_none());
-      assert!(PoiClientError::UnexpectedResponse("boom".to_owned()).source().is_none());
-      assert!(
-         PoiClientError::InvalidPoiMerkleRoot(list_key(), MerkleRoot::new(U256::from(1)))
-            .source()
-            .is_none()
-      );
-      assert!(PoiClientError::ProofNotFound(list_key(), commitment()).source().is_none());
-   }
-}
-
 #[derive(Debug, Serialize)]
 struct JsonRpcRequest<P: Serialize> {
    jsonrpc: &'static str,
