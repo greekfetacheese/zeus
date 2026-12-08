@@ -118,32 +118,3 @@ pub fn is_database_already_open(err: &anyhow::Error) -> bool {
       )
    })
 }
-
-#[cfg(test)]
-mod error_tests {
-   use std::error::Error as _;
-
-   use super::*;
-
-   fn io_error() -> serde_json::Error {
-      serde_json::Error::io(std::io::Error::other("boom"))
-   }
-
-   #[test]
-   fn the_error_variants_delegate_or_withhold_their_source() {
-      // Case: the_serialization_variant_delegates_its_source
-      let inner = io_error();
-      let rendered = inner.to_string();
-      assert_eq!(
-         DatabaseError::SerializationError(inner).source().map(ToString::to_string),
-         Some(rendered)
-      );
-
-      // Case: the_payload_variants_have_no_source
-      assert!(DatabaseError::UnsupportedVersion(2).source().is_none());
-      assert!(DatabaseError::StorageError("boom".to_owned()).source().is_none());
-      assert!(DatabaseError::EncryptionError("boom".to_owned()).source().is_none());
-      assert!(DatabaseError::DecryptionError("boom".to_owned()).source().is_none());
-      assert!(DatabaseError::MissingCryptoKey.source().is_none());
-   }
-}

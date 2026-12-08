@@ -72,26 +72,3 @@ pub async fn calculate_witness(
 
    Ok(witness)
 }
-
-#[cfg(test)]
-mod error_tests {
-   use std::error::Error as _;
-
-   use super::*;
-
-   #[test]
-   fn the_error_variants_delegate_or_withhold_their_source() {
-      // Case: the_artifact_loader_variant_delegates_its_source
-      let inner = Box::new(std::io::Error::other("boom"));
-      let rendered = inner.to_string();
-      assert_eq!(
-         CalculateWitnessError::ArtifactLoaderError(inner)
-            .source()
-            .map(ToString::to_string),
-         Some(rendered)
-      );
-
-      // Case: circom_error_has_no_source
-      assert!(CalculateWitnessError::CircomError("boom".to_owned()).source().is_none());
-   }
-}

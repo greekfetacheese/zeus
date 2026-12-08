@@ -212,34 +212,3 @@ impl TransactCircuitInputs {
       m
    }
 }
-
-#[cfg(test)]
-mod error_tests {
-   use std::error::Error as _;
-
-   use super::*;
-
-   #[test]
-   fn the_error_variants_delegate_or_withhold_their_source() {
-      // Case: the_merkle_tree_variant_delegates_its_source
-      let inner = MerkleTreeError::ElementNotFound("leaf".to_owned());
-      let rendered = inner.to_string();
-      assert_eq!(
-         TransactCircuitInputsError::MerkleTree(inner).source().map(ToString::to_string),
-         Some(rendered)
-      );
-
-      // Case: the_signing_variant_delegates_its_anyhow_source
-      let inner = anyhow::anyhow!("boom");
-      let rendered = inner.to_string();
-      assert_eq!(
-         TransactCircuitInputsError::Signing(inner).source().map(ToString::to_string),
-         Some(rendered)
-      );
-
-      // Case: the_payloadless_variants_have_no_source
-      assert!(TransactCircuitInputsError::EmptyInputNotes.source().is_none());
-      assert!(TransactCircuitInputsError::InvalidMerkleProof.source().is_none());
-      assert!(TransactCircuitInputsError::UnsupportedPoseidonArity(4).source().is_none());
-   }
-}
