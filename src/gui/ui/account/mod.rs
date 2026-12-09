@@ -661,11 +661,6 @@ impl AccountPanel {
                      });
                   }
 
-                  // A manual resync is the one the attempt budget does not get to refuse: that
-                  // counter exists to stop the automatic retries looping, and only a successful
-                  // resync clears it — so a click after two failures would otherwise do nothing.
-                  // The item is offered only where a resync can run at all, and not while one is
-                  // already in flight.
                   let can_resync = railgun_is_supported
                      && ctx.is_railgun_enabled(chain.id())
                      && !ctx.railgun_status().resync_in_progress(chain.id());
@@ -676,8 +671,6 @@ impl AccountPanel {
                      let chain_id = chain.id();
 
                      crate::runtime::rt().spawn(async move {
-                        // Both locks are taken here, never on the frame path: the GUI thread
-                        // would block on them while it is drawing.
                         let ctx = SHARED_GUI.read(|gui| gui.ctx.clone());
                         ctx.write(|ctx| ctx.railgun_resync_attempts.remove(&chain_id));
 
@@ -685,9 +678,6 @@ impl AccountPanel {
                            return;
                         };
 
-                        // A toast, not the message window: a failure here is news, not a
-                        // question, and the window would take the focus off whatever the
-                        // person moved on to.
                         SHARED_GUI.write(|gui| {
                            Toast::new("Railgun resync failed")
                               .description(e.to_string())
