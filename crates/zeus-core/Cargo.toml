@@ -26,7 +26,7 @@ ncrypt-me = "0.4"
 chacha20poly1305 = "=0.10"
 brotli-decompressor = "5"
 flate2 = "=1.1.9"
-zip = { version = "=9.0.4", default-features = false, features = ["deflate"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 redb = "4"
 reqwest = { version = "0.13", features = ["json", "query"] }
 serde = { version = "=1.0.229", features = ["derive"] }
