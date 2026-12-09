@@ -5,10 +5,10 @@ use crate::gui::SHARED_GUI;
 use crate::{
    assets::Icons,
    core::{ZeusContext, types::RailgunConfig},
-   gui::ui::chain_select::ChainSelect,
+   gui::ui::{chain_select::ChainSelect, common::q_mark},
 };
 use egui::{Align, Layout, RichText, Ui, vec2};
-use egui_elements::{Button, Checkbox, Chip, ChipRole, Slider, Theme};
+use egui_elements::{Button, Checkbox, Slider, Theme};
 use zeus_railgun::indexer::syncer::rpc::DEFAULT_BLOCK_RANGE;
 
 use std::sync::{Arc, OnceLock};
@@ -89,11 +89,8 @@ impl RailgunSettings {
          self.config.set_enabled(chain, enabled);
       }
 
-      let q_mark = RichText::new("?").size(theme.typography.normal);
-
       let mut allow_download = self.config.allow_circuit_download();
       let download_text = RichText::new("Allow Circuit Download").size(theme.typography.normal);
-      let circuit_tip = Chip::new(q_mark.clone()).role(ChipRole::Info);
 
       ui.horizontal(|ui| {
          let control = ui.add(Checkbox::new(&mut allow_download, download_text));
@@ -103,7 +100,7 @@ impl RailgunSettings {
          }
 
          let help = circuit_download_tip();
-         let chip = ui.add(circuit_tip).on_hover_text(help);
+         let chip = q_mark(ui, theme, help);
 
          // The tip is the checkbox's own description and the chip leaves the tree: a reader
          // hears why the download is offered on the box instead of visiting a separate "?".
@@ -111,14 +108,12 @@ impl RailgunSettings {
          ui.ctx().accesskit_node_builder(chip.id, |node| node.set_hidden());
       });
 
-      let info_tip = Chip::new(q_mark).role(ChipRole::Info);
-
       let sentence = "RPC Syncer Block Range";
       let label = ui
          .allocate_ui(slider_size, |ui| {
             ui.horizontal(|ui| {
                let label = ui.label(RichText::new(sentence).size(theme.typography.normal));
-               ui.add(info_tip).on_hover_text(BLOCK_RANGE_TIP);
+               q_mark(ui, theme, BLOCK_RANGE_TIP);
                label
             })
             .inner

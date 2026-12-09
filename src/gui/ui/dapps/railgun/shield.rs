@@ -36,7 +36,7 @@ use crate::gui::{
    SHARED_GUI,
    ui::{
       ContactsUi, RecipientSelectionWindow, TokenSelectionWindow,
-      common::{AmountField, AmountFieldParams, recipient_field},
+      common::{AmountField, AmountFieldParams, q_mark, recipient_field},
       token_selection::{PickerMode, nft_collection_name},
    },
 };
@@ -907,17 +907,11 @@ impl ShieldUi {
 
                      // What the default bundler is, who pays the fee and how to stop relying on it: a
                      // hover, because it is reference material rather than a decision.
-                     let mark = RichText::new("?").size(theme.typography.normal);
-                     let badge = Chip::new(mark).role(ChipRole::Info);
-                     let tip_text = RichText::new(PAYMASTER_TIP).size(theme.typography.normal);
-                     let chip = ui.add(badge).on_hover_text(tip_text);
+                     let chip = q_mark(ui, theme, PAYMASTER_TIP);
 
                      // The chip draws one character: it says what it explains, and the tip it only
                      // answered a hover with belongs to the node.
                      name_text(ui, &chip, "Bundler URL help");
-                     ui.ctx().accesskit_node_builder(chip.id, |node| {
-                        node.set_description(PAYMASTER_TIP)
-                     });
 
                      ui.add_space(8.0);
 

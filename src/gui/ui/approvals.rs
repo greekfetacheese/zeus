@@ -9,7 +9,7 @@ use crate::core::{
 };
 use crate::gui::SHARED_GUI;
 use crate::gui::ui::common::{
-   SpokenAddress, chain_label, drawn_and_spoken, name_address, name_text, name_token,
+   SpokenAddress, chain_label, drawn_and_spoken, name_address, name_text, name_token, q_mark,
    spoken_wallet_name, token_for_speech, usable_chain,
 };
 use crate::gui::ui::show_with_fade;
@@ -18,7 +18,7 @@ use crate::utils::simulate::simulate_for_analysis;
 use anyhow::anyhow;
 use egui::{Align, Layout, Margin, Response, RichText, Sense, TextWrapMode, Ui, vec2};
 use egui_elements::{
-   Button, Chip, ChipRole, ComboBox, Frame, Label, Motion, Spinner, Tabs, Theme, animate_with,
+   Button, ComboBox, Frame, Label, Motion, Spinner, Tabs, Theme, animate_with,
    layout::{Column, Table, TableScroll},
 };
 use std::collections::HashMap;
@@ -548,13 +548,7 @@ impl ApprovalsUi {
       }
 
       if let Some(text) = expire {
-         let expire_text = RichText::new(text.as_str()).size(theme.typography.normal);
-         let q_mark = RichText::new("?").size(theme.typography.normal);
-         let info_tip = Chip::new(q_mark).role(ChipRole::Info);
-         let response = ui.add(info_tip).on_hover_text(expire_text);
-         // When the allowance lapses is part of the row's meaning, not a tip about it: the
-         // sentence rides on the node instead of waiting for a pointer.
-         describe(ui, &response, text);
+         q_mark(ui, theme, text);
       }
    }
 
@@ -1117,12 +1111,9 @@ fn describe(ui: &Ui, response: &Response, text: impl Into<String>) {
 /// The chip keeps the drawn question mark it is, but its node carries the name and the sentence:
 /// the tip is the whole point of the chip, and a hover is not reachable without a pointer.
 fn approvals_tip(ui: &mut Ui, theme: &Theme) -> Response {
-   let q_mark = RichText::new("?").size(theme.typography.normal);
-   let info_tip = Chip::new(q_mark).role(ChipRole::Info);
-   let response = ui.add(info_tip).on_hover_text(ZEUS_TIP);
+   let response = q_mark(ui, theme, ZEUS_TIP);
 
    name_text(ui, &response, "About approvals");
-   describe(ui, &response, ZEUS_TIP);
 
    response
 }

@@ -9,7 +9,7 @@ use crate::gui::{
       chain_label,
       common::{
          address::{drawn_and_spoken, name_address},
-         currency_for_speech, name_text, spoken_wallet_name,
+         currency_for_speech, name_text, q_mark, spoken_wallet_name,
       },
       show_with_fade,
       tx::spent_note_window::{SpentHistoryRow, spent_age},
@@ -18,7 +18,7 @@ use crate::gui::{
 use crate::utils::truncate_address;
 use egui::{Align, Id, Layout, Margin, Response, RichText, Sense, TextWrapMode, Ui, vec2};
 use egui_elements::{
-   Button, Chip, ChipRole, ComboBox, Frame, Label, Spinner, Theme,
+   Button, ComboBox, Frame, Label, Spinner, Theme,
    layout::{Column, Table, TableHeader, TableScroll},
    visuals::ButtonVisuals,
 };
@@ -846,12 +846,9 @@ fn describe(ui: &Ui, response: &Response, text: impl Into<String>) {
 /// The chip keeps the drawn question mark it is, but its node carries the name and the sentence:
 /// the tip is the whole point of the chip, and a hover is not reachable without a pointer.
 fn history_tip(ui: &mut Ui, theme: &Theme, tip: &str) -> Response {
-   let q_mark = RichText::new("?").size(theme.typography.normal);
-   let info_tip = Chip::new(q_mark).role(ChipRole::Info);
-   let response = ui.add(info_tip).on_hover_text(tip);
+   let response = q_mark(ui, theme, tip);
 
    name_text(ui, &response, "About transaction history");
-   describe(ui, &response, tip);
 
    response
 }
