@@ -11,6 +11,7 @@ const ON_STARTUP_SYNC_MSG: &str = "Zeus is syncing your wallet state";
 const VAULT_SAVE_IN_PROGRESS_MSG: &str = "Saving vault. Do not close Zeus.";
 const WALLET_STATE_SAVE_IN_PROGRESS_MSG: &str = "Saving wallet state. Do not close Zeus.";
 const RAILGUN_SYNCING_MSG: &str = "Syncing Railgun state. Do not close Zeus.";
+const RAILGUN_RESYNCING_MSG: &str = "Resyncing Railgun state. Do not close Zeus.";
 const RAILGUN_DB_LOADING_MSG: &str = "Loading the Railgun database";
 const CIRCUITS_DOWNLOAD_MSG: &str = "Downloading Railgun circuits. Do not close Zeus.";
 
@@ -179,11 +180,14 @@ fn status_pill_message(ctx: &ZeusContext) -> Option<&'static str> {
    let chain = ctx.chain;
 
    let is_railgun_syncing = ctx.is_railgun_provider_syncing(chain.id());
+   let is_railgun_resyncing = ctx.railgun_status.resync_in_progress(chain.id());
    let is_railgun_db_loading = ctx.is_railgun_db_loading(chain.id());
    let chain_syncing = ctx.state_sync.get(&chain.id()).cloned().unwrap_or(false);
 
    if ctx.data_syncing {
       Some(DATA_SYNCING_MSG)
+   } else if is_railgun_resyncing {
+      Some(RAILGUN_RESYNCING_MSG)
    } else if is_railgun_syncing {
       Some(RAILGUN_SYNCING_MSG)
    } else if is_railgun_db_loading {

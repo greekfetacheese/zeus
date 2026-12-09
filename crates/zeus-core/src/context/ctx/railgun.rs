@@ -274,6 +274,14 @@ impl ZeusCtx {
 
       self.write(|ctx| ctx.railgun_status.set_resync_in_progress(chain, false));
 
+      if success {
+         // The wipe dropped the notes the portfolios were built from, so rescan them now that
+         // the flag is down and the provider is reachable again.
+         for wallet in self.get_all_wallets_info() {
+            self.update_private_data(chain, wallet.address).await;
+         }
+      }
+
       res
    }
 
