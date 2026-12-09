@@ -63,7 +63,7 @@ egui_extras = { version = "=0.38", features = ["image", "svg"] }
 flate2 = "=1.1.9"
 image = {version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"]}
 imagesize = "=0.13.0"
-resvg = {version = "=0.45.1", default-features = false}
+resvg = {version = "=0.50.0", default-features = false}
 egui-lucide = "0.2"
 egui-elements = { version = "2", features = [
     "serde",
