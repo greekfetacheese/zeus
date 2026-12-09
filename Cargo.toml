@@ -49,7 +49,7 @@ publish = false
 [dependencies]
 
 # GUI
-eframe = { version = "=0.37", default-features = false, features = [
+eframe = { version = "=0.38", default-features = false, features = [
     "accesskit",
     "glow",
     "default_fonts",
@@ -58,14 +58,14 @@ eframe = { version = "=0.37", default-features = false, features = [
     "clipboard",
     "x11",
 ] }
-egui = { version = "=0.37", features = ["serde", "monochrome_emoji_fonts"] }
-egui_extras = { version = "=0.37", features = ["image", "svg"] }
+egui = { version = "=0.38", features = ["serde", "monochrome_emoji_fonts"] }
+egui_extras = { version = "=0.38", features = ["image", "svg"] }
 flate2 = "=1.1.9"
 image = {version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"]}
 imagesize = "=0.13.0"
 resvg = {version = "=0.45.1", default-features = false}
 egui-lucide = "0.2"
-egui-elements = { git = "https://github.com/greekfetacheese/egui-elements", features = [
+egui-elements = { version = "2", features = [
     "serde",
     "qr-scanner",
     "secure-types",
