@@ -1055,8 +1055,13 @@ impl RecipientSelectionWindow {
          // copy button say the comma form a reader hears as one sentence.
          let drawn_name = wallet.name_with_source();
          let wallet_name = spoken_wallet_name(wallet);
-         let private = format!("Private ${:.4}", value.private.abbreviated());
-         let public = format!("Public ${:.4}", value.public.abbreviated());
+
+         // `{:.10}` on a `&str` caps characters, not decimals: ten is the widest total the row
+         // draws — `999,999.99` is exactly ten at the top of the plain-format range, and the
+         // abbreviated form above it is shorter. That cap is what keeps a large portfolio from
+         // squeezing the name out of the row, so it is deliberate: do not grow it casually.
+         let private = format!("Private ${:.10}", value.private.abbreviated());
+         let public = format!("Public ${:.10}", value.public.abbreviated());
          let (words, copy_description) = spoken_recipient(&wallet_name, &address_full);
          let name = format!("{words}, {private}, {public}");
 
@@ -1075,14 +1080,15 @@ impl RecipientSelectionWindow {
                   let totals = frame2.show(ui, |ui| {
                      let mut ids = Vec::with_capacity(2);
 
+                     // Truncated, not wrapped: a wide total must never take a second line.
                      let text = RichText::new(&private).size(small);
-                     let label = Label::new(text, None).wrap().interactive(false);
+                     let label = Label::new(text, None).truncate().interactive(false);
                      ids.push(ui.add(label).id);
 
                      ui.separator();
 
                      let text = RichText::new(&public).size(small);
-                     let label = Label::new(text, None).wrap().interactive(false);
+                     let label = Label::new(text, None).truncate().interactive(false);
                      ids.push(ui.add(label).id);
 
                      ids
