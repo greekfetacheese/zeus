@@ -351,8 +351,10 @@ pub fn dots_button(theme: &Theme, size: Vec2, ui: &mut Ui) -> Response {
 /// hover is not reachable without a pointer. Draw it as the last thing in a row, so two rows'
 /// tooltips cannot stack.
 pub fn q_mark(ui: &mut Ui, theme: &Theme, says: &'static str) -> Response {
-   let q_mark = RichText::new("?").size(theme.typography.normal);
-   let chip = ui.add(Chip::new(q_mark).role(ChipRole::Info)).on_hover_text(says);
+   let q_mark = RichText::new("?").size(theme.typography.small);
+   let chip = ui
+      .add(Chip::new(q_mark).corner_radius(20.0).role(ChipRole::Info))
+      .on_hover_text(says);
 
    ui.ctx().accesskit_node_builder(chip.id, |node| {
       node.set_label("What this means");
