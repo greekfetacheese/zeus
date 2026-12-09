@@ -4,9 +4,9 @@
 
 use crate::core::ZeusContext;
 use crate::gui::SHARED_GUI;
-use crate::gui::ui::common::section_heading;
+use crate::gui::ui::common::{q_mark, section_heading};
 use egui::{RichText, Ui, vec2};
-use egui_elements::{Button, Chip, ChipRole, Slider, Theme};
+use egui_elements::{Button, Slider, Theme};
 use ncrypt_me::Argon2;
 
 const MIN_M_COST: u32 = 512_000;
@@ -88,15 +88,12 @@ impl EncryptionSettings {
 
          let mem_fmt = |mb: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}", mb / 1000.0);
 
-         let q_mark = RichText::new("?").size(theme.typography.normal);
-
          let text = "Memory cost (MB):";
          let (label, chip) = ui
             .allocate_ui(slider_size, |ui| {
                ui.horizontal(|ui| {
-                  let info_tip = Chip::new(q_mark.clone()).role(ChipRole::Info);
                   let label = ui.label(RichText::new(text).size(theme.typography.normal));
-                  let chip = ui.add(info_tip).on_hover_text(M_COST_TIP);
+                  let chip = q_mark(ui, theme, M_COST_TIP);
                   (label, chip)
                })
                .inner
@@ -131,9 +128,8 @@ impl EncryptionSettings {
          let (label, chip) = ui
             .allocate_ui(slider_size, |ui| {
                ui.horizontal(|ui| {
-                  let info_tip = Chip::new(q_mark.clone()).role(ChipRole::Info);
                   let label = ui.label(RichText::new(text).size(theme.typography.normal));
-                  let chip = ui.add(info_tip).on_hover_text(T_COST_TIP);
+                  let chip = q_mark(ui, theme, T_COST_TIP);
                   (label, chip)
                })
                .inner
@@ -163,9 +159,8 @@ impl EncryptionSettings {
          let (label, chip) = ui
             .allocate_ui(slider_size, |ui| {
                ui.horizontal(|ui| {
-                  let info_tip = Chip::new(q_mark).role(ChipRole::Info);
                   let label = ui.label(RichText::new(text).size(theme.typography.normal));
-                  let chip = ui.add(info_tip).on_hover_text(P_COST_TIP);
+                  let chip = q_mark(ui, theme, P_COST_TIP);
                   (label, chip)
                })
                .inner

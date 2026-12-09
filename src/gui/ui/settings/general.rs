@@ -2,9 +2,9 @@
 
 use crate::core::ZeusContext;
 use crate::core::urls::{UrlPurpose, purpose_tip};
-use crate::gui::ui::common::section_heading;
+use crate::gui::ui::common::{q_mark, section_heading};
 use egui::{Align, Layout, RichText, Ui, vec2};
-use egui_elements::{Button, Checkbox, Chip, ChipRole, Theme};
+use egui_elements::{Button, Checkbox, Theme};
 use std::sync::OnceLock;
 
 const ICONS_TIP: &str = "Allow Zeus to download token icons and NFT images";
@@ -105,7 +105,6 @@ impl GeneralSettings {
       section_heading(ui, theme.typography.very_large, "Window");
 
       let tray_text = RichText::new("Minimize to Tray").size(theme.typography.normal);
-      let qmark = Chip::new(RichText::new("?").size(theme.typography.normal)).role(ChipRole::Info);
       let ui_size = vec2(ui.available_width() * 0.3, 30.0);
 
       ui.allocate_ui_with_layout(
@@ -120,7 +119,7 @@ impl GeneralSettings {
                Self::persist_misc(ctx);
             }
 
-            let chip = ui.add(qmark).on_hover_text(TRAY_TIP);
+            let chip = q_mark(ui, theme, TRAY_TIP);
 
             ui.ctx()
                .accesskit_node_builder(control.id, |node| node.set_description(TRAY_TIP));
@@ -161,9 +160,6 @@ impl GeneralSettings {
 
       section_heading(ui, theme.typography.very_large, "External Data");
 
-      let q_mark_text = RichText::new("?").size(theme.typography.normal);
-      let qmark = Chip::new(q_mark_text.clone()).role(ChipRole::Info);
-
       let ui_size = vec2(ui.available_width() * 0.3, 30.0);
       let icons_text =
          RichText::new("Download Token Icons & NFT Images").size(theme.typography.normal);
@@ -181,7 +177,7 @@ impl GeneralSettings {
             }
 
             let help = icons_tip();
-            let chip = ui.add(qmark).on_hover_text(help);
+            let chip = q_mark(ui, theme, help);
 
             // The tip is the control's own description and the chip leaves the tree: a reader
             // hears the explanation on the checkbox instead of visiting a separate "?".
@@ -191,7 +187,6 @@ impl GeneralSettings {
       );
 
       let names_text = RichText::new("Fetch Contract Names").size(theme.typography.normal);
-      let qmark = Chip::new(q_mark_text.clone()).role(ChipRole::Info);
 
       ui.allocate_ui_with_layout(
          ui_size,
@@ -206,7 +201,7 @@ impl GeneralSettings {
             }
 
             let help = names_tip();
-            let chip = ui.add(qmark).on_hover_text(help);
+            let chip = q_mark(ui, theme, help);
 
             ui.ctx().accesskit_node_builder(control.id, |node| node.set_description(help));
             ui.ctx().accesskit_node_builder(chip.id, |node| node.set_hidden());
@@ -214,7 +209,6 @@ impl GeneralSettings {
       );
 
       let updates_text = RichText::new("Check for Updates").size(theme.typography.normal);
-      let qmark = Chip::new(q_mark_text.clone()).role(ChipRole::Info);
 
       ui.allocate_ui_with_layout(
          ui_size,
@@ -229,7 +223,7 @@ impl GeneralSettings {
             }
 
             let help = updates_tip();
-            let chip = ui.add(qmark).on_hover_text(help);
+            let chip = q_mark(ui, theme, help);
 
             ui.ctx().accesskit_node_builder(control.id, |node| node.set_description(help));
             ui.ctx().accesskit_node_builder(chip.id, |node| node.set_hidden());
@@ -252,7 +246,6 @@ impl GeneralSettings {
          section_heading(ui, theme.typography.very_large, "Desktop");
 
          let desktop_text = RichText::new("Add to Application Menu").size(theme.typography.normal);
-         let qmark = Chip::new(q_mark_text.clone()).role(ChipRole::Info);
 
          ui.allocate_ui_with_layout(
             ui_size,
@@ -267,7 +260,7 @@ impl GeneralSettings {
                   Self::apply_desktop_integration(self.desktop_integration);
                }
 
-               let chip = ui.add(qmark).on_hover_text(DESKTOP_TIP);
+               let chip = q_mark(ui, theme, DESKTOP_TIP);
 
                ui.ctx().accesskit_node_builder(control.id, |node| {
                   node.set_description(DESKTOP_TIP)

@@ -17,13 +17,11 @@ use crate::core::types::{
    MIN_THICKNESS,
 };
 use crate::gui::appearance::{AmbientKind, AppearanceSettings, SECOND_COLOUR_ALPHA, accent_at};
-use crate::gui::ui::common::section_heading;
+use crate::gui::ui::common::{q_mark, section_heading};
 use egui::{
    Align, CollapsingHeader, Color32, Layout, Response, RichText, Sense, Ui, UiBuilder, vec2,
 };
-use egui_elements::{
-   Button, Checkbox, Chip, ChipRole, ComboBox, HoldBurst, HoldSettings, Label, Slider, Theme,
-};
+use egui_elements::{Button, Checkbox, ComboBox, HoldBurst, HoldSettings, Label, Slider, Theme};
 
 /// Fixed width of a row's label column, in points.
 const LABEL_W: f32 = 150.0;
@@ -148,16 +146,14 @@ impl AppearanceSettingsUi {
       ui.spacing_mut().item_spacing = vec2(theme.spacing.xs, theme.spacing.md);
       ui.spacing_mut().button_padding = theme.button_padding;
 
-      let q_mark_text = RichText::new("?").size(theme.typography.normal);
-
       if Self::section(ui, theme, "Hold to confirm", |ui| {
-         Self::hold_block(appearance, theme, &q_mark_text, ui)
+         Self::hold_block(appearance, theme, ui)
       }) {
          self.dirty = true;
       }
 
       if Self::section(ui, theme, "Ambient", |ui| {
-         Self::ambient_block(appearance, theme, &q_mark_text, ui)
+         Self::ambient_block(appearance, theme, ui)
       }) {
          self.dirty = true;
       }
@@ -229,12 +225,7 @@ impl AppearanceSettingsUi {
    /// The hold-to-confirm master switch and every hold knob.
    ///
    /// Returns whether a persisted value changed.
-   fn hold_block(
-      appearance: &mut AppearanceSettings,
-      theme: &Theme,
-      q_mark_text: &RichText,
-      ui: &mut Ui,
-   ) -> bool {
+   fn hold_block(appearance: &mut AppearanceSettings, theme: &Theme, ui: &mut Ui) -> bool {
       let combo_visuals = theme.combo_box_visuals();
       let label_visuals = theme.label_visuals();
 
@@ -244,7 +235,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          ENABLE_TIP,
          "Hold to confirm",
          None,
@@ -267,7 +257,6 @@ impl AppearanceSettingsUi {
          Self::row(
             ui,
             theme,
-            q_mark_text,
             DURATION_TIP,
             "Duration",
             Some(&value),
@@ -296,7 +285,6 @@ impl AppearanceSettingsUi {
          Self::row(
             ui,
             theme,
-            q_mark_text,
             ACCENT_TIP,
             "Theme accent",
             None,
@@ -322,7 +310,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                FILL_FROM_TIP,
                "Start colour",
                None,
@@ -344,7 +331,6 @@ impl AppearanceSettingsUi {
          Self::row(
             ui,
             theme,
-            q_mark_text,
             SHIFT_TIP,
             "Second colour",
             None,
@@ -369,7 +355,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                END_COLOUR_TIP,
                "End colour",
                None,
@@ -404,7 +389,6 @@ impl AppearanceSettingsUi {
          Self::row(
             ui,
             theme,
-            q_mark_text,
             BURST_TIP,
             "Kind",
             None,
@@ -445,7 +429,6 @@ impl AppearanceSettingsUi {
          Self::row(
             ui,
             theme,
-            q_mark_text,
             BURST_COLOR_TIP,
             "Same as fill",
             None,
@@ -477,7 +460,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                BURST_COLOR_TIP,
                "Burst colour",
                None,
@@ -499,7 +481,6 @@ impl AppearanceSettingsUi {
          Self::row(
             ui,
             theme,
-            q_mark_text,
             INTENSITY_TIP,
             "Intensity",
             Some(&value),
@@ -528,7 +509,6 @@ impl AppearanceSettingsUi {
          Self::row(
             ui,
             theme,
-            q_mark_text,
             BURST_MS_TIP,
             "Burst length",
             Some(&value),
@@ -558,7 +538,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                BOLTS_TIP,
                "Bolts",
                Some(&value),
@@ -586,7 +565,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                DEPTH_TIP,
                "Branch depth",
                Some(&value),
@@ -614,7 +592,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                THICKNESS_TIP,
                "Thickness",
                Some(&value),
@@ -643,7 +620,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                JITTER_TIP,
                "Jitter",
                Some(&value),
@@ -674,7 +650,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                GLOW_FROM_TIP,
                "Glow radius",
                Some(&value),
@@ -703,7 +678,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                GLOW_TO_TIP,
                "Glow reach",
                Some(&value),
@@ -732,7 +706,6 @@ impl AppearanceSettingsUi {
             Self::row(
                ui,
                theme,
-               q_mark_text,
                GLOW_SOFTNESS_TIP,
                "Softness",
                Some(&value),
@@ -769,12 +742,7 @@ impl AppearanceSettingsUi {
    /// Master switch, the one ambient-kind combo, and the chosen kind's knobs.
    ///
    /// Returns whether a persisted value changed.
-   fn ambient_block(
-      appearance: &mut AppearanceSettings,
-      theme: &Theme,
-      q_mark_text: &RichText,
-      ui: &mut Ui,
-   ) -> bool {
+   fn ambient_block(appearance: &mut AppearanceSettings, theme: &Theme, ui: &mut Ui) -> bool {
       let combo_visuals = theme.combo_box_visuals();
       let label_visuals = theme.label_visuals();
 
@@ -784,7 +752,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          AMBIENT_TIP,
          "Ambient particles",
          None,
@@ -823,7 +790,6 @@ impl AppearanceSettingsUi {
          Self::row(
             ui,
             theme,
-            q_mark_text,
             PARTICLE_TIP,
             "Particle",
             None,
@@ -861,21 +827,16 @@ impl AppearanceSettingsUi {
          }
 
          dirty |= match appearance.ambient_kind {
-            AmbientKind::Snow => Self::snow_block(appearance, theme, q_mark_text, ui),
-            AmbientKind::Glow => Self::glow_block(appearance, theme, q_mark_text, ui),
-            AmbientKind::Lightning => Self::lightning_block(appearance, theme, q_mark_text, ui),
+            AmbientKind::Snow => Self::snow_block(appearance, theme, ui),
+            AmbientKind::Glow => Self::glow_block(appearance, theme, ui),
+            AmbientKind::Lightning => Self::lightning_block(appearance, theme, ui),
          };
       });
 
       dirty
    }
 
-   fn snow_block(
-      appearance: &mut AppearanceSettings,
-      theme: &Theme,
-      q_mark_text: &RichText,
-      ui: &mut Ui,
-   ) -> bool {
+   fn snow_block(appearance: &mut AppearanceSettings, theme: &Theme, ui: &mut Ui) -> bool {
       let mut dirty = false;
       let button_visuals = theme.button_visuals();
 
@@ -883,7 +844,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          SNOW_COLOUR_TIP,
          "Colour",
          None,
@@ -903,7 +863,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          SNOW_DENSITY_TIP,
          "Density",
          Some(&value),
@@ -930,7 +889,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          SNOW_SIZE_TIP,
          "Size max",
          None,
@@ -955,7 +913,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          SNOW_SPEED_TIP,
          "Speed max",
          None,
@@ -981,7 +938,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          WIND_X_TIP,
          "Wind X",
          Some(&value),
@@ -1009,7 +965,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          WIND_Y_TIP,
          "Wind Y",
          Some(&value),
@@ -1033,21 +988,12 @@ impl AppearanceSettingsUi {
       }
 
       let mut more = false;
-      Self::row(
-         ui,
-         theme,
-         q_mark_text,
-         SNOW_MORE_TIP,
-         "",
-         None,
-         None,
-         |ui| {
-            let text = RichText::new("More…").size(theme.typography.normal);
-            let button = ui.add(Button::new(text).visuals(button_visuals));
-            more = button.clicked();
-            Some(button)
-         },
-      );
+      Self::row(ui, theme, SNOW_MORE_TIP, "", None, None, |ui| {
+         let text = RichText::new("More…").size(theme.typography.normal);
+         let button = ui.add(Button::new(text).visuals(button_visuals));
+         more = button.clicked();
+         Some(button)
+      });
       if more {
          appearance.snow.open = true;
       }
@@ -1059,12 +1005,7 @@ impl AppearanceSettingsUi {
       dirty
    }
 
-   fn glow_block(
-      appearance: &mut AppearanceSettings,
-      theme: &Theme,
-      q_mark_text: &RichText,
-      ui: &mut Ui,
-   ) -> bool {
+   fn glow_block(appearance: &mut AppearanceSettings, theme: &Theme, ui: &mut Ui) -> bool {
       let mut dirty = false;
       let button_visuals = theme.button_visuals();
 
@@ -1072,7 +1013,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          GLOW_COLOUR_TIP,
          "Colour",
          None,
@@ -1092,7 +1032,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          GLOW_DENSITY_TIP,
          "Density",
          Some(&value),
@@ -1119,7 +1058,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          GLOW_RADIUS_TIP,
          "Radius max",
          None,
@@ -1145,7 +1083,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          GLOW_INTENSITY_TIP,
          "Intensity",
          Some(&value),
@@ -1174,7 +1111,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          GLOW_FLICKER_TIP,
          "Flicker",
          Some(&value),
@@ -1199,21 +1135,12 @@ impl AppearanceSettingsUi {
       }
 
       let mut more = false;
-      Self::row(
-         ui,
-         theme,
-         q_mark_text,
-         GLOW_MORE_TIP,
-         "",
-         None,
-         None,
-         |ui| {
-            let text = RichText::new("More…").size(theme.typography.normal);
-            let button = ui.add(Button::new(text).visuals(button_visuals));
-            more = button.clicked();
-            Some(button)
-         },
-      );
+      Self::row(ui, theme, GLOW_MORE_TIP, "", None, None, |ui| {
+         let text = RichText::new("More…").size(theme.typography.normal);
+         let button = ui.add(Button::new(text).visuals(button_visuals));
+         more = button.clicked();
+         Some(button)
+      });
       if more {
          appearance.light.open = true;
       }
@@ -1225,12 +1152,7 @@ impl AppearanceSettingsUi {
       dirty
    }
 
-   fn lightning_block(
-      appearance: &mut AppearanceSettings,
-      theme: &Theme,
-      q_mark_text: &RichText,
-      ui: &mut Ui,
-   ) -> bool {
+   fn lightning_block(appearance: &mut AppearanceSettings, theme: &Theme, ui: &mut Ui) -> bool {
       let mut dirty = false;
       let button_visuals = theme.button_visuals();
 
@@ -1238,7 +1160,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_COLOUR_TIP,
          "Colour",
          None,
@@ -1258,7 +1179,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_BOLTS_TIP,
          "Bolts",
          Some(&value),
@@ -1286,7 +1206,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_DEPTH_TIP,
          "Branch depth",
          Some(&value),
@@ -1314,7 +1233,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_THICKNESS_TIP,
          "Thickness",
          Some(&value),
@@ -1343,7 +1261,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_JITTER_TIP,
          "Jitter",
          Some(&value),
@@ -1372,7 +1289,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_FLASH_TIP,
          "Flash intensity",
          Some(&value),
@@ -1401,7 +1317,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_DURATION_TIP,
          "Duration",
          Some(&value),
@@ -1429,7 +1344,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_INTERVAL_TIP,
          "Interval",
          None,
@@ -1455,7 +1369,6 @@ impl AppearanceSettingsUi {
       Self::row(
          ui,
          theme,
-         q_mark_text,
          LIGHTNING_MORE_TIP,
          "",
          None,
@@ -1517,7 +1430,6 @@ impl AppearanceSettingsUi {
    fn row(
       ui: &mut Ui,
       theme: &Theme,
-      q_mark_text: &RichText,
       tip: &'static str,
       label: &str,
       value: Option<&str>,
@@ -1562,8 +1474,7 @@ impl AppearanceSettingsUi {
             }
          });
 
-         let qmark = Chip::new(q_mark_text.clone()).role(ChipRole::Info);
-         let chip = ui.add(qmark).on_hover_text(tip);
+         let chip = q_mark(ui, theme, tip);
 
          // Only a chip whose tip the control took can leave the tree; otherwise it is still the
          // one place the explanation is said.

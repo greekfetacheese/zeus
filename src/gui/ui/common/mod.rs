@@ -350,11 +350,12 @@ pub fn dots_button(theme: &Theme, size: Vec2, ui: &mut Ui) -> Response {
 /// The chip keeps its drawn question mark, and its node carries the name and the sentence, because a
 /// hover is not reachable without a pointer. Draw it as the last thing in a row, so two rows'
 /// tooltips cannot stack.
-pub fn q_mark(ui: &mut Ui, theme: &Theme, says: &'static str) -> Response {
+pub fn q_mark(ui: &mut Ui, theme: &Theme, says: impl Into<String>) -> Response {
+   let says = says.into();
    let q_mark = RichText::new("?").size(theme.typography.small);
    let chip = ui
       .add(Chip::new(q_mark).corner_radius(20.0).role(ChipRole::Info))
-      .on_hover_text(says);
+      .on_hover_text(says.clone());
 
    ui.ctx().accesskit_node_builder(chip.id, |node| {
       node.set_label("What this means");

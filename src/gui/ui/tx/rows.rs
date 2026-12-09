@@ -14,7 +14,7 @@ use crate::core::{
    NftApprovalTarget, NftApprovalValue, NftBalanceChange, ZeusContext,
 };
 use crate::gui::ui::common::address::{address_for_speech, name_address};
-use crate::gui::ui::common::{name_text, spoken_row, token_for_speech};
+use crate::gui::ui::common::{name_text, q_mark, spoken_row, token_for_speech};
 use crate::utils::truncate_address;
 use zeus_eth::{
    alloy_primitives::{Address, U256},
@@ -401,16 +401,11 @@ pub fn approval_change_row(
          if change.kind == ApprovalKind::Permit2
             && let Some(expiration) = change.expiration_after
          {
-            let q_mark = RichText::new("?").size(theme.typography.normal);
-            let info_tip = Chip::new(q_mark).role(ChipRole::Info);
             let hover = format!("Expires {}", expiration.to_relative());
-            let expiry = ui.add(info_tip).on_hover_text(hover.clone());
 
             // When the allowance lapses is part of the row's meaning, not a tip about it: the
             // sentence rides on the node instead of waiting for a pointer.
-            ui.ctx().accesskit_node_builder(expiry.id, |node| {
-               node.set_description(hover);
-            });
+            q_mark(ui, theme, hover);
          }
 
          let amount_text = RichText::new(amount).size(theme.typography.large).color(color);
