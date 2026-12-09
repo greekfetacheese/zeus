@@ -1,4 +1,5 @@
-//! UI that allows the user to export a private key
+//! UI that allows the user to export a private key — and, for an imported wallet, the seed phrase
+//! it came from
 
 use crate::core::types::CredentialCheck;
 use crate::core::{WalletInfo, ZeusContext};
@@ -6,7 +7,8 @@ use crate::gui::SHARED_GUI;
 use crate::gui::ui::common::{self, spoken_wallet_name};
 use eframe::egui::{Context, Id, Order, Response, RichText, Role, Ui, WidgetInfo, vec2};
 use egui_elements::components::QrEncoding;
-use egui_elements::{Button, CredentialsForm, Modal, QrImage, Theme};
+use egui_elements::layout::CrossAlign;
+use egui_elements::{Button, CredentialsForm, Flex, Item, Modal, QrImage, Theme};
 use ncrypt_me::Credentials;
 use zeus_wallet::Wallet;
 
@@ -14,7 +16,12 @@ const MASTER_WALLET_WARNING: &str = "This is your master wallet. If this key get
    child wallet you generated with this key will be compromised. You don't have to export this \
    key unless something broke in Zeus and you cannot move your funds to other wallets.";
 
+/// The raster budget of a symbol drawn alone in the body, where it has the content row to itself.
 const QR_IMAGE_SIZE: u32 = 250;
+
+/// The raster budget of a symbol drawn beside the other one: half the content row, less the gap
+/// between them, so a symbol drawn at its natural size always fits the cell it is given.
+const QR_PAIR_IMAGE_SIZE: u32 = 220;
 
 pub struct ExportKeyUi {
    open: bool,
@@ -24,9 +31,13 @@ pub struct ExportKeyUi {
    /// The wallet this dialog is about, as speech: "Main, master wallet". The buttons are named
    /// from it, so a reader hears whose key is at stake. It never leaves the struct.
    spoken_wallet: String,
+   /// The private key's symbol, encoded once the credentials check succeeds.
    private_key_qr: QrImage,
+   /// The seed phrase's symbol, encoded beside the key's for a wallet imported from a mnemonic.
+   seed_phrase_qr: Option<QrImage>,
    show_key: bool,
-   show_key_qrcode: bool,
+   /// Whether the body draws its symbols.
+   show_qrcode: bool,
    show_warning: bool,
    /// Whether the warning's safe exit still has to take the focus, so Enter backs out of the
    /// export instead of revealing the key.
@@ -55,8 +66,9 @@ impl ExportKeyUi {
          wallet_to_export: None,
          spoken_wallet: String::new(),
          private_key_qr: QrImage::empty_with_error("No QR code found".to_string()),
+         seed_phrase_qr: None,
          show_key: false,
-         show_key_qrcode: false,
+         show_qrcode: false,
          show_warning: false,
          focus_dismiss: false,
          focus_copy_key: false,
@@ -104,8 +116,19 @@ impl ExportKeyUi {
 
    pub fn erase(&mut self, ctx: &Context) {
       self.credentials_form.erase();
-      self.private_key_qr.clear(ctx);
+      self.clear_symbols(ctx);
       self.wallet_to_export = None;
+   }
+
+   /// Forget the symbols the body draws, and report whether every one of them was zeroized.
+   fn clear_symbols(&mut self, ctx: &Context) -> bool {
+      let key = self.private_key_qr.clear(ctx);
+      let seed = match self.seed_phrase_qr.take() {
+         Some(mut qr) => qr.clear(ctx),
+         None => true,
+      };
+
+      key && seed
    }
 
    /// Drop every secret this UI holds and close it.
@@ -118,7 +141,7 @@ impl ExportKeyUi {
       self.close();
       self.verified_credentials = false;
       self.show_key = false;
-      self.show_key_qrcode = false;
+      self.show_qrcode = false;
       // A copy said before the lock is not about the vault the user comes back to.
       self.notice = None;
    }
@@ -175,7 +198,7 @@ impl ExportKeyUi {
       let button = Button::new(text).visuals(button_visuals).min_size(button_size);
       let changed_mind = ui.add(button);
       if changed_mind.clicked() {
-         let erased = self.private_key_qr.clear(ui.ctx());
+         let erased = self.clear_symbols(ui.ctx());
          self.reset();
          debug_assert!(erased);
       }
@@ -240,63 +263,72 @@ impl ExportKeyUi {
                      .color(theme.colors.warning),
                );
 
-               let has_seed = wallet.seed_phrase.is_some();
-               let n = if has_seed { 3.0 } else { 2.0 };
                let content_width = ui.available_width() * 0.9;
-               let gap = theme.spacing.sm;
-               let button_size = vec2((content_width - gap * (n - 1.0)) / n, 45.0);
+               let button_height = 45.0;
 
-               ui.allocate_ui(vec2(content_width, 45.0), |ui| {
-                  ui.spacing_mut().item_spacing.x = gap;
-                  ui.horizontal(|ui| {
-                     let text = RichText::new("Copy Key").size(theme.typography.normal);
-                     let button = Button::new(text).visuals(button_visuals).min_size(button_size);
-                     let copy_key = ui.add(button);
+               ui.allocate_ui(vec2(content_width, button_height), |ui| {
+                  Flex::row(ui.auto_id_with("export_key_actions")).gap(theme.spacing.sm).show(
+                     ui,
+                     |flex| {
+                        flex.item(Item::grow(1.0), |ui| {
+                           let text = RichText::new("Copy Key").size(theme.typography.normal);
+                           let button = Button::new(text)
+                              .visuals(button_visuals)
+                              .min_size(vec2(ui.available_width(), button_height));
+                           let copy_key = ui.add(button);
 
-                     copy_key.widget_info(|| {
-                        WidgetInfo::labeled(Role::Button, ui.is_enabled(), &copy_key_name)
-                     });
+                           copy_key.widget_info(|| {
+                              WidgetInfo::labeled(Role::Button, ui.is_enabled(), &copy_key_name)
+                           });
 
-                     if copy_key.clicked() {
-                        ui.ctx().copy_text(wallet.key_string().unlock_str(|key| key.to_string()));
-                        // Nothing changes on screen when a copy happens, so it has to be said.
-                        self.notice = Some("Private key copied.".to_string());
-                     }
+                           if copy_key.clicked() {
+                              ui.ctx()
+                                 .copy_text(wallet.key_string().unlock_str(|key| key.to_string()));
+                              self.notice = Some("Private key copied.".to_string());
+                           }
 
-                     // The first button of the body is the one the dialog hands the focus to once
-                     // the warning is out of the way.
-                     first_copy = Some(copy_key);
-
-                     if let Some(seed_phrase) = &wallet.seed_phrase {
-                        let text = RichText::new("Copy Seed Phrase").size(theme.typography.normal);
-                        let button =
-                           Button::new(text).visuals(button_visuals).min_size(button_size);
-                        let copy_seed = ui.add(button);
-
-                        copy_seed.widget_info(|| {
-                           WidgetInfo::labeled(Role::Button, ui.is_enabled(), &copy_seed_name)
+                           first_copy = Some(copy_key);
                         });
 
-                        if copy_seed.clicked() {
-                           let seed =
-                              seed_phrase.lock(|phrase| phrase.unlock_str(|seed| seed.to_string()));
-                           ui.ctx().copy_text(seed);
-                           self.notice = Some("Seed phrase copied.".to_string());
+                        if let Some(seed_phrase) = wallet.seed_phrase.as_ref() {
+                           flex.item(Item::grow(1.0), |ui| {
+                              let text =
+                                 RichText::new("Copy Seed Phrase").size(theme.typography.normal);
+                              let button = Button::new(text)
+                                 .visuals(button_visuals)
+                                 .min_size(vec2(ui.available_width(), button_height));
+                              let copy_seed = ui.add(button);
+
+                              copy_seed.widget_info(|| {
+                                 WidgetInfo::labeled(Role::Button, ui.is_enabled(), &copy_seed_name)
+                              });
+
+                              if copy_seed.clicked() {
+                                 let seed = seed_phrase
+                                    .lock(|phrase| phrase.unlock_str(|seed| seed.to_string()));
+                                 ui.ctx().copy_text(seed);
+                                 self.notice = Some("Seed phrase copied.".to_string());
+                              }
+                           });
                         }
-                     }
 
-                     let text = RichText::new("Show QR Code").size(theme.typography.normal);
-                     let button = Button::new(text).visuals(button_visuals).min_size(button_size);
-                     let show_qr = ui.add(button);
+                        flex.item(Item::grow(1.0), |ui| {
+                           let text = RichText::new("Show QR Code").size(theme.typography.normal);
+                           let button = Button::new(text)
+                              .visuals(button_visuals)
+                              .min_size(vec2(ui.available_width(), button_height));
+                           let show_qr = ui.add(button);
 
-                     show_qr.widget_info(|| {
-                        WidgetInfo::labeled(Role::Button, ui.is_enabled(), &show_qr_name)
-                     });
+                           show_qr.widget_info(|| {
+                              WidgetInfo::labeled(Role::Button, ui.is_enabled(), &show_qr_name)
+                           });
 
-                     if show_qr.clicked() {
-                        self.show_key_qrcode = true;
-                     }
-                  });
+                           if show_qr.clicked() {
+                              self.show_qrcode = true;
+                           }
+                        });
+                     },
+                  );
                });
 
                ui.add_space(10.0);
@@ -311,23 +343,18 @@ impl ExportKeyUi {
                   self.notice = Some("Clipboard cleared.".to_string());
                }
 
-               if self.show_key_qrcode {
-                  if let Some(error) = self.private_key_qr.error() {
-                     ui.label(RichText::new(error.to_string()).size(theme.typography.large));
-                  }
-
-                  // The QR is the key itself. It is drawn with `hidden()`: the picture stays on
-                  // screen and out of the tree, so no reader is handed the texture URI its node
-                  // would otherwise be named after.
-                  self.private_key_qr.show(ui);
+               if self.show_qrcode {
+                  show_symbols(
+                     ui,
+                     theme,
+                     content_width,
+                     &self.private_key_qr,
+                     self.seed_phrase_qr.as_ref(),
+                  );
                }
             });
          });
 
-      // A dialog spends its first passes sizing its body, where nothing is visible and a focus
-      // request is dropped, so a control asks for the focus on the first pass that is drawn. It
-      // asks after the dialog has drawn, so the dialog's own opening grab — its Close button —
-      // cannot take it back.
       let body_only = warning_exit.is_none();
 
       if let Some(exit) = warning_exit.filter(|exit| exit.visible() && self.focus_dismiss) {
@@ -346,7 +373,7 @@ impl ExportKeyUi {
       }
 
       if !open {
-         let erased = self.private_key_qr.clear(ui.ctx());
+         let erased = self.clear_symbols(ui.ctx());
          self.reset();
          debug_assert!(erased);
       }
@@ -418,9 +445,10 @@ impl ExportKeyUi {
       }
    }
 
-   /// Open the body on the key: its QR built, the key shown and the credentials form gone.
-   fn reveal_key(&mut self, qr: QrImage) {
-      self.private_key_qr = qr;
+   /// Open the body on the key: its symbol built, the key shown and the credentials form gone.
+   fn reveal_key(&mut self, key_qr: QrImage, seed_qr: Option<QrImage>) {
+      self.private_key_qr = key_qr;
+      self.seed_phrase_qr = seed_qr;
       // Allow the user to export the key
       self.show_key = true;
       // Mark the credentials as verified
@@ -433,24 +461,64 @@ impl ExportKeyUi {
 }
 
 /// The warning as one spoken sentence.
-///
-/// The alert's name is the paragraph's words joined by a space, so a reader hears them in one
-/// breath whatever the paragraph's own line shape is.
 fn warning_sentence() -> String {
    MASTER_WALLET_WARNING.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The QR of `key`, encoded for this dialog's size and kept out of the accessibility tree.
-///
-/// The symbol is the key itself, and the URI it is loaded under carries the wallet address: a
-/// reader must hear neither, so nothing about the picture is said.
-fn key_qr(key: &str, uri: String) -> QrImage {
+/// Draw the body's symbols: the key's and, when the wallet has one, the seed phrase's beside it.
+fn show_symbols(
+   ui: &mut Ui,
+   theme: &Theme,
+   content_width: f32,
+   key_qr: &QrImage,
+   seed_qr: Option<&QrImage>,
+) {
+   let Some(seed_qr) = seed_qr else {
+      symbol(ui, theme, key_qr, "Private key");
+      return;
+   };
+
+   ui.allocate_ui(vec2(content_width, 0.0), |ui| {
+      Flex::row(ui.auto_id_with("export_key_symbols"))
+         .gap(theme.spacing.md)
+         .align_items(CrossAlign::Center)
+         .show(ui, |flex| {
+            flex.item(Item::grow(1.0), |ui| {
+               symbol(ui, theme, key_qr, "Private key");
+            });
+
+            flex.item(Item::grow(1.0), |ui| {
+               symbol(ui, theme, seed_qr, "Seed phrase");
+            });
+         });
+   });
+}
+
+/// One symbol over the caption that names it, centred in the cell it is given.
+fn symbol(ui: &mut Ui, theme: &Theme, qr: &QrImage, caption: &str) {
+   ui.vertical_centered(|ui| {
+      if let Some(error) = qr.error() {
+         ui.label(RichText::new(error.to_string()).size(theme.typography.large));
+      }
+
+      qr.show(ui);
+      ui.label(RichText::new(caption).size(theme.typography.normal));
+   });
+}
+
+/// The symbol of `secret`, encoded for the room the body gives it and kept out of the
+/// accessibility tree.
+fn secret_qr(secret: &str, uri: String, paired: bool) -> QrImage {
    let encoding = QrEncoding {
-      target_px: QR_IMAGE_SIZE,
+      target_px: if paired {
+         QR_PAIR_IMAGE_SIZE
+      } else {
+         QR_IMAGE_SIZE
+      },
       ..Default::default()
    };
 
-   QrImage::with_encoding(key, uri, encoding).hidden()
+   QrImage::with_encoding(secret, uri, encoding).hidden()
 }
 
 fn on_verify_credentials(credentials: Credentials) {
@@ -463,25 +531,40 @@ fn on_verify_credentials(credentials: Credentials) {
 
       match ctx.check_credentials(&credentials, false) {
          CredentialCheck::Matched => {
-            let key_data = SHARED_GUI.read(|gui| {
+            let secrets = SHARED_GUI.read(|gui| {
                gui.wallet_ui.export_key_ui.wallet_to_export.as_ref().map(|wallet| {
-                  (
-                     wallet.key_string(),
-                     format!("bytes://key-{}.png", wallet.address()),
-                  )
+                  let seed = wallet.seed_phrase.as_ref().map(|phrase| {
+                     phrase.lock(|phrase| phrase.unlock_str(|seed| seed.to_string()))
+                  });
+
+                  (wallet.key_string(), wallet.address(), seed)
                })
             });
 
-            // The QR is encoded after the global lock is released: it is the one expensive step
-            // here, and holding the read lock through it would stall the frame.
-            let qr_image = if let Some((key_data, uri)) = key_data {
-               key_data.unlock_str(|key| key_qr(key, uri))
-            } else {
-               QrImage::empty_with_error("No wallet found".to_string())
+            let (key_qr, seed_qr) = match secrets {
+               Some((key, address, seed)) => {
+                  let paired = seed.is_some();
+                  let key_qr = key.unlock_str(|key| {
+                     secret_qr(key, format!("bytes://key-{address}.png"), paired)
+                  });
+                  let seed_qr = seed.map(|seed| {
+                     secret_qr(
+                        &seed,
+                        format!("bytes://seed-{address}.png"),
+                        paired,
+                     )
+                  });
+
+                  (key_qr, seed_qr)
+               }
+               None => (
+                  QrImage::empty_with_error("No wallet found".to_string()),
+                  None,
+               ),
             };
 
             SHARED_GUI.write(|gui| {
-               gui.wallet_ui.export_key_ui.reveal_key(qr_image);
+               gui.wallet_ui.export_key_ui.reveal_key(key_qr, seed_qr);
                gui.loading_window.reset();
                gui.request_repaint();
             });
@@ -493,8 +576,6 @@ fn on_verify_credentials(credentials: Credentials) {
                gui.request_repaint();
             });
          }
-         // The attempt cap was reached: `check_credentials` has shown why and is
-         // shutting Zeus down.
          CredentialCheck::LockedOut => {}
       }
    });
