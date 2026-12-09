@@ -477,6 +477,11 @@ async fn state_update_interval(ctx: ZeusCtx) {
    let mut railgun_sync_time_passed = Instant::now();
 
    loop {
+      if ctx.is_locked() {
+         tokio::time::sleep(Duration::from_secs(1)).await;
+         continue;
+      }
+
       if wallet_state_passed.elapsed().as_secs() > WALLET_STATE_INTERVAL {
          for chain in SUPPORTED_CHAINS {
             if ctx.is_chain_disabled(chain) {
