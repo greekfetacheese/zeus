@@ -26,10 +26,12 @@ use egui::{
    Stroke, TextWrapMode, Ui, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
+use std::time::Duration;
 use zeus_eth::types::ChainId;
 
 use egui_elements::{
-   Button, Indicator, IndicatorState, Label, Menu, MenuItem, Tabs, TabsStyle, Theme,
+   Button, ChipRole, Indicator, IndicatorState, Label, Menu, MenuItem, Tabs, TabsStyle, Theme,
+   Toast,
 };
 use egui_lucide::Lucide;
 
@@ -657,6 +659,40 @@ impl AccountPanel {
                            gui.msg_window.open(error);
                            gui.request_repaint();
                         });
+                     });
+                  }
+
+                  let can_resync = railgun_is_supported
+                     && ctx.is_railgun_enabled(chain.id())
+                     && !ctx.railgun_status().resync_in_progress(chain.id());
+
+                  if ui.add(MenuItem::new("Resync").enabled(can_resync)).clicked() {
+                     ui.close();
+
+                     let chain_id = chain.id();
+
+                     // The task below flips a status the pill draws, and the window repaints on
+                     // demand: wake it once the task has set that status.
+                     ui.ctx().request_repaint_after(Duration::from_millis(50));
+
+                     crate::runtime::rt().spawn(async move {
+                        let ctx = SHARED_GUI.read(|gui| gui.ctx.clone());
+                        ctx.write(|ctx| ctx.railgun_resync_attempts.remove(&chain_id));
+
+                        if let Err(e) = ctx.resync_railgun(chain_id).await {
+                           SHARED_GUI.write(|gui| {
+                              Toast::new("Railgun resync failed")
+                                 .description(e.to_string())
+                                 .tone(ChipRole::Error)
+                                 .persistent()
+                                 .show(&gui.egui_ctx);
+                              gui.request_repaint();
+                           });
+                           return;
+                        }
+
+                        // Take the pill back down without waiting for the next mouse move.
+                        SHARED_GUI.request_repaint();
                      });
                   }
 
