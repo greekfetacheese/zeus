@@ -92,21 +92,29 @@ pub struct NftIcons {
 }
 
 impl Default for NftIcons {
+   /// An empty store, for a `Context` that is not the one the app draws with.
+   ///
+   /// This is the placeholder `Icons::default` holds until `ZeusApp::new` swaps the real store in.
+   /// It must not read disk: that read is what `new` is for, and doing it here as well loaded every
+   /// downloaded image twice on every launch — once into this store, which was then dropped.
    fn default() -> Self {
       let egui_ctx = Context::default();
-      Self::new(&egui_ctx).unwrap()
+
+      Self {
+         icons_x64: RwLock::new(HashMap::new()),
+         icons_x250: RwLock::new(HashMap::new()),
+         icon_data: RwLock::new(HashMap::new()),
+         art_order: RwLock::new(VecDeque::new()),
+         in_flight: RwLock::new(HashSet::new()),
+         failed: RwLock::new(HashSet::new()),
+         placeholder: Self::placeholder_texture(&egui_ctx),
+         egui_ctx,
+      }
    }
 }
 
 impl NftIcons {
    pub fn new(ctx: &Context) -> Result<Self, anyhow::Error> {
-      let placeholder = load_image(include_bytes!("nft/placeholder.png"))?;
-      let placeholder = ctx.load_texture(
-         "nft_placeholder",
-         placeholder,
-         TextureOptions::default(),
-      );
-
       // Images downloaded in previous sessions — the newest [`MAX_ART_ENTRIES`] of them; the rest stay
       // on disk and are read back when a view asks.
       let loaded = disk::load_downloaded_nft_icons(MAX_ART_ENTRIES);
@@ -124,8 +132,8 @@ impl NftIcons {
          art_order: RwLock::new(art_order),
          in_flight: RwLock::new(HashSet::new()),
          failed: RwLock::new(HashSet::new()),
+         placeholder: Self::placeholder_texture(ctx),
          egui_ctx: ctx.clone(),
-         placeholder,
       };
 
       // A startup load is capped by entries, never by bytes — and disk can hold what a build from before
@@ -133,6 +141,18 @@ impl NftIcons {
       icons.evict_art();
 
       Ok(icons)
+   }
+
+   /// The picture shown while a token has no art, uploaded into `ctx`.
+   fn placeholder_texture(ctx: &Context) -> TextureHandle {
+      let placeholder = load_image(include_bytes!("nft/placeholder.png"))
+         .expect("the bundled NFT placeholder decodes");
+
+      ctx.load_texture(
+         "nft_placeholder",
+         placeholder,
+         TextureOptions::default(),
+      )
    }
 
    /// The raster texture for one rendering, if the stored art is raster.
