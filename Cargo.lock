@@ -11806,7 +11806,7 @@ dependencies = [
 
 [[package]]
 name = "zeus-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
