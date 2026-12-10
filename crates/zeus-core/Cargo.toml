@@ -11,7 +11,7 @@ keywords = ["wallet", "ethereum", "self-custody", "transaction", "persistence"]
 categories = ["cryptography", "finance"]
 
 [dependencies]
-zeus-eth = { path = "../zeus-eth", version = "0.1.4" }
+zeus-eth = { path = "../zeus-eth", version = "0.1" }
 zeus-railgun = { path = "../zeus-railgun", version = "0.1" }
 zeus-wallet = { path = "../zeus-wallet", version = "0.1", features = ["serde"] }
 zeus-bip32 = { path = "../zeus-bip32", version = "0.1", features = ["serde"] }
